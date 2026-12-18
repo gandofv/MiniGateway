@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>管理后台 · MiniGateway</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #302e29;
+      background: #f8f7f2;
+      font:
+        14px/1.55 system-ui,
+        sans-serif;
+      --edge: #e4e1d8;
+      --rust: #b35434;
+      --sage: #647859;
+      font-variant-numeric: tabular-nums;
+    }
+    main,
+    nav {
+      width: min(1110px, 92%);
+      margin: auto;
+    }
+    header {
+      background: #fffefa;
+      border-bottom: 1px solid var(--edge);
+    }
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav {
+      min-height: 74px;
+      padding: 10px 0;
+    }
+    .logo {
+      font: 600 23px Georgia;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      letter-spacing: -0.9px;
+    }
+    .push {
+      margin-left: auto;
+    }
+    button,
+    input {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--edge);
+      border-radius: 10px;
+      background: #fffefa;
+      padding: 9px 14px;
+    }
+    button {
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover {
+      background: #f2eee6;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .primary {
+      color: white;
+      background: var(--rust);
+      border-color: transparent;
+    }
+    .primary:hover {
+      background: #934327;
+    }
+    .small,
+    small,
+    footer {
+      color: #78746a;
+      font-size: 13px;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font:
+        600 32px Georgia,
+        "Songti SC",
+        serif;
+      letter-spacing: 1px;
+    }
+    h2 {
+      font-size: 17px;
+      font-weight: 600;
+    }
+    #mast {
+      margin: 42px 0 24px;
+    }
+    #mast small {
+      display: block;
+      margin-top: 9px;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr 1.15fr;
+      gap: 17px;
+    }
+    article,
+    dialog {
+      border: 1px solid var(--edge);
+      border-radius: 18px;
+      background: #fffefa;
+      padding: 23px;
+      box-shadow: 0 2px 5px #3f371707;
+    }
+    article {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 178px;
+    }
+    .num {
+      font: normal 34px/1.3 Georgia;
+      letter-spacing: -1px;
+      margin: 8px 0;
+    }
+    .ring {
+      width: 90px;
+      aspect-ratio: 1;
+      border-radius: 100%;
+      display: grid;
+      place-items: center;
+    }
+    .ring b {
+      background: #fffefa;
+      width: 74px;
+      aspect-ratio: 1;
+      border-radius: 100%;
+      display: grid;
+      place-items: center;
+      font: 22px Georgia;
+    }
+    #chart {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      align-items: end;
+    }
+    #chart div {
+      flex: 1;
+      text-align: center;
+      font-size: 11px;
+      color: #777264;
+    }
+    #chart i {
+      display: block;
+      border-radius: 4px;
+      background: #d5d9c9;
+      margin: 3px auto 5px;
+      max-width: 27px;
+    }
+    #chart div:last-child i {
+      background: #728265;
+    }
+    #chart div:last-child {
+      color: #384c32;
+    }
+    .table {
+      margin: 23px 0 17px;
+      padding: 0;
+      overflow: hidden;
+    }
+    .top {
+      padding: 20px 23px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+    }
+    th,
+    td {
+      padding: 16px 21px;
+      border-top: 1px solid #ece9e0;
+    }
+    th {
+      font-weight: 400;
+      font-size: 12px;
+      color: #777264;
+      background: #f7f6f0;
+      padding-block: 11px;
+    }
+    td {
+      font-size: 14px;
+    }
+    td small {
+      display: block;
+      font-size: 12px;
+    }
+    td:first-child {
+      max-width: 225px;
+      overflow-wrap: anywhere;
+    }
+    .badge {
+      display: inline-block;
+      background: #edf1e6;
+      color: #4d6747;
+      padding: 4px 10px;
+      border-radius: 15px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+    .off {
+      color: #8e6247;
+      background: #f6ebe1;
+    }
+    .av {
+      display: grid;
+      place-items: center;
+      background: #f2e1d6;
+      color: #935232;
+      border-radius: 50%;
+      height: 36px;
+      width: 36px;
+      flex: none;
+      font-size: 15px;
+    }
+    tr:nth-child(even) .av {
+      background: #e5eadf;
+      color: #52644a;
+    }
+    .track {
+      height: 5px;
+      background: #eeeae3;
+      border-radius: 5px;
+      margin-top: 7px;
+      overflow: hidden;
+    }
+    .track div {
+      height: 100%;
+      background: var(--sage);
+    }
+    td button {
+      padding: 6px 13px;
+    }
+    footer {
+      padding: 4px 0 40px;
+    }
+    dialog {
+      width: min(450px, 94%);
+      padding: 26px;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #33281b44;
+      backdrop-filter: blur(5px);
+    }
+    dialog h2 {
+      font-size: 21px;
+    }
+    dialog p {
+      margin: 14px 0;
+      color: #6c665b;
+      overflow-wrap: anywhere;
+    }
+    input {
+      width: 100%;
+      margin: 6px 0 14px;
+      padding: 11px;
+    }
+    #err {
+      color: #9d4023;
+      margin-top: 8px;
+    }
+    .danger {
+      color: #ab412b;
+      border: none;
+    }
+    #detail {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      background: #f5f3ed;
+      padding: 15px;
+      border-radius: 12px;
+      margin: 18px 0;
+    }
+    .two {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .link {
+      border: 0;
+      background: none;
+      padding: 5px;
+    }
+    .section {
+      border-top: 1px solid var(--edge);
+      margin-top: 18px;
+      padding-top: 17px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @media (max-width: 940px) {
+      .cards {
+        grid-template-columns: 1fr 1fr;
+      }
+      .cards article:last-child {
+        grid-column: 1/-1;
+        min-height: 130px;
+      }
+      td,
+      th {
+        padding: 12px 8px;
+      }
+      .top {
+        padding: 16px;
+      }
+    }
+    @media (max-width: 720px) {
+      nav .small {
+        display: none;
+      }
+      nav {
+        gap: 4px;
+      }
+      .logo {
+        font-size: 19px;
+      }
+      #mast {
+        margin: 24px 0 14px;
+      }
+      #mast .push {
+        margin: 0;
+      }
+      h1 {
+        font-size: 26px;
+      }
+      .cards {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      article {
+        min-height: 0;
+        padding: 18px;
+      }
+      .num {
+        font-size: 28px;
+      }
+      .ring {
+        width: 76px;
+      }
+      .ring b {
+        width: 62px;
+      }
+      thead {
+        display: none;
+      }
+      table,
+      tbody {
+        display: block;
+      }
+      tr {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        border-top: 1px solid var(--edge);
+        padding: 12px 16px;
+        gap: 12px;
+      }
+      td {
+        display: block;
+        border: 0;
+        padding: 0;
+      }
+      td:first-child {
+        max-width: none;
+      }
+      td:nth-child(2),
+      td:last-child {
+        text-align: right;
+      }
+      td[data-label]:before {
+        content: attr(data-label);
+        display: block;
+        color: #817a70;
+        font-size: 12px;
+        margin-bottom: 4px;
+      }
+      td .row {
+        gap: 6px;
+      }
+      .table {
+        margin-top: 14px;
+      }
+      button {
+        padding: 8px 10px;
+      }
+      .top {
+        gap: 6px;
+      }
+      #status {
+        font-size: 11px;
+      }
+    }
+  </style>
+  <header>
+    <nav>
+      <div class="logo">
+        <svg
+          width="29"
+          height="29"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="#bd5b39"
+          stroke-linecap="round"
+          stroke-width="1.8"
+        >
+          <path
+            d="M2 18V9L12 3L22 9V18M6 20V11L12 7L18 11V20M10 21V14L12 12L14 14V21"
+          /></svg
+        >MiniGateway
+      </div>
+      <span class="small"> /　管理后台</span
+      ><span class="push badge" id="status">未登录</span
+      ><button id="logout" class="link">退出</button>
+    </nav>
+  </header>
+  <main hidden>
+    <div class="row" id="mast">
+      <div>
+        <h1>工作区概览</h1>
+        <small id="stamp"></small>
+      </div>
+      <button class="push" id="refresh">↻　刷新</button
+      ><button id="audit">操作记录</button><button id="review">待核算</button>
+    </div>
+    <div
+      class="row"
+      id="money"
+      style="
+        margin: 16px 0;
+        padding: 16px 20px;
+        background: #efede4;
+        border-radius: 14px;
+        justify-content: space-between;
+      "
+    ></div>
+    <div class="cards">
+      <article>
+        <div class="row">
+          <div>
+            本月预算占用
+            <div class="num" id="spent"></div>
+            <small id="pool"></small>
+          </div>
+          <div class="ring push" id="ring"><b id="percent"></b></div>
+        </div>
+        <small id="left"></small>
+      </article>
+      <article>
+        <div>
+          今日请求
+          <div class="num" id="calls"></div>
+        </div>
+        <div class="row">
+          <div>Token 用量<br /><strong id="tokens"></strong></div>
+          <div class="push">失败或中断<br /><strong id="errors"></strong></div>
+        </div>
+      </article>
+      <article>
+        <div class="row">近 7 天请求<small class="push" id="week"></small></div>
+        <div id="chart"></div>
+      </article>
+    </div>
+    <article class="table">
+      <div class="top row">
+        <h2>成员管理</h2>
+        <small id="count"></small
+        ><button id="add" class="primary push">＋ 添加成员</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>成员</th>
+            <th>状态</th>
+            <th>今日请求</th>
+            <th>今日占用</th>
+            <th>本月占用</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="empty" style="text-align: center; padding: 40px">
+        还没有成员。添加成员后，把专属密钥交给对方即可。
+      </p>
+    </article>
+    <footer>
+      按 UTC 自然日和自然月统计 · 金额单位为美元，占用含已结算费用和预扣金额 ·
+      团队合计包含已移除账号的历史用量
+    </footer>
+  </main>
+  <dialog>
+    <div class="row">
+      <h2></h2>
+      <button class="push link" id="close">✕</button>
+    </div>
+    <div id="body"></div>
+    <div id="err" role="alert"></div>
+  </dialog>
+  <script src="/admin.js"></script>
+</html>

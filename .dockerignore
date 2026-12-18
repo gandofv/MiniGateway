@@ -1,0 +1,9 @@
+data/
+.env
+.venv/
+__pycache__/
+
+private/
+backups/
+*.enc
+*.db*

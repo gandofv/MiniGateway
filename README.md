@@ -1,1 +1,73 @@
-# MiniGateway
+# MiniGateway · 安全与计费版
+
+单台主机、一个管理员、最多 5 名成员。运行环境为 Python 3.12，macOS 或 Linux。单进程 SQLite，网关持有数据目录独占锁。不要启用多 worker、自动重载或共享网络磁盘。
+
+## Mac 本机演示
+
+解压后在项目目录运行以下命令。初始化只需一次，准备好支持 TOTP 的身份验证器。
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python initialize.py
+LOCAL_HTTP=1 python -m uvicorn app:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+设置至少 14 位的管理员密码。将终端显示的绑定密钥手动录入身份验证器，不要截图或转发。在下一个 30 秒窗口可再次使用新的动态码。LOCAL_HTTP=1 只能用于本机回环测试。不要对外开放 8000。重启时只需重新激活虚拟环境并运行最后一条命令。
+
+1. 打开 http://127.0.0.1:8000/admin 使用密码和 6 位动态码登录。点击添加成员，记录仅显示一次的网页密码和独立 API 密钥。账号名称就是登录名。
+2. 在成员管理里打开钱包与流水，录入一笔模拟充值，例如 10 元，单号 demo-order-001。默认演示模型不实际扣费。测试库与生产库请分开使用。
+3. 打开 http://127.0.0.1:8000/ 使用名称和网页密码登录。可在钱包内改密、查余额和最近 100 条流水，在用量概览查看美元成本预算及单价。管理员会话 1 小时，成员 8 小时。公共电脑请分别退出。
+4. 登录失败、暂停账号、重置密码、重置 API 密钥为不同事件。暂停或改密会清除成员网页会话，重置 API 密钥保留余额及历史消费，暂停不会中断已发出的上游请求。移除前需结清在途和待核算请求并完成退款。
+
+## 升级旧版
+
+停掉旧服务和自动重启任务，离线备份整个 data 目录（含 WAL 文件）或原 Docker records 卷。在副本上验证再上线。保留原数据路径及 Compose 项目名，先初始化新管理凭据。老 ADMIN_KEY 已停用。启动时自动添加新字段、保留原有密钥和美元使用记录、把在途订单标记为待核算。老成员由管理员逐个重置网页密码，必要时轮换 API 密钥。新钱包初始余额为零，历史费用不补扣。已有客户端需要适配请求编号。
+
+## 云主机与 TLS
+
+需要 Docker Compose v2。先配置域名 A 记录指向主机，确认错误的 AAAA 记录已移除。防火墙仅对公众开放 TCP 80、443，管理用 SSH 单独限制来源。复制示例文件后编辑 DOMAIN 为真实域名，先在演示模式验证。
+
+```sh
+cp .env.example .env
+chmod 600 .env
+docker compose build
+docker compose run --rm setup
+docker compose up -d
+docker compose ps
+docker compose logs --tail=30 snapshots
+```
+
+Compose 只发布 Caddy 的 80、443，网关仅在项目内部网络接受代理请求，禁止额外暴露端口或接入不可信容器。正式域名由 Caddy 自动申请证书。网关健康检查验证数据库可读，容器进程退出会重启，单纯 unhealthy 不会触发 Docker 自动重启。建议从另一台主机监测 /health、磁盘及最近快照时间。不要执行 docker compose down -v。Docker 环境与本地 Python 使用不同的数据目录。
+
+## 计费与风控
+
+真实服务先填写 .env 的 MESSAGES_URL（完整 HTTPS 地址）、MODEL、MODEL_KEY、INPUT_PRICE 和 OUTPUT_PRICE（美元/百万 Token，正数，最多 3 位小数）、CNY_PER_USD 和 MARKUP。缓存读写默认使用输入价，有区别时必须配置 CACHE_READ_PRICE 和 CACHE_WRITE_PRICE。原生运行使用环境变量，不自动读取 .env。可选 ALERT_URL 接收自有 HTTPS Webhook。不要把上游密钥发给成员。建议先在上游设置小额硬上限并关闭自动续充。
+
+- 价格计算示例仅用于理解。若每美元按 7.2 元、倍率 1.35，1 美元成本对应 9.72 元售价。真实模式必须明确配置。人民币以百万分之一元计算，手工调账精确到分。计费仅支持固定单价文本，未覆盖阶梯价、工具费等额外项目。
+- 客户端 POST /v1/messages 需要 Bearer 或 x-api-key 和 Idempotency-Key。每个新请求生成一个 8–100 位编号，使用字母、数字、下划线、点、冒号或连字符。同一成员的重试沿用编号，已接收则返回 409，不重放响应。请求体 1 MiB，纯文本，max_tokens 1–4096。GET /v1/usage 和 /v1/funds 查询本人数据。普通网页自动生成编号。
+- 默认美元成本上限为每人每天 3、每月 36、团队每月 180，UTC 自然日和自然月。每人同时 2 个请求、每分钟 20 个、每小时 300 个，平台同时 10 个。每日次数可调。预扣按请求字节数加余量及最大输出估算，可能偏高。上游成本高于预扣时用户最多扣冻结金额，差额由运营方承担，不能据此保证上游绝不超支。
+- 钱包仅做线下已收款和已退款的记账，没有接入支付或自动转账。交易单号全平台唯一。同笔操作不得换单号重试。流水有 SQLite 触发器阻止常规修改与删除，拥有数据库文件权限者仍可改库。毛利为当月已结算请求收入减按请求汇率估算的模型成本，不含税、固定成本或待核算项目。
+- 中断、异常、缺少最终用量时保留冻结款。对照上游账单后在待核算填写实际美元成本，确认未计费才填 0。按原费率结算，只能核销一次。对账脚本读取指定 UTC 日期的完整外部 CSV，字段 request_id,cost_usd。运行 python reconcile.py 2026-12-18 provider.csv 输出差异，退出码 1 表示有差异；不自动改账。需自行从上游导出并统一列名。无请求号的项目需人工核对。
+- 连续五次上游失败触发 60 秒暂停。配置告警后向指定地址发送服务名、事件及时间。单次告警无重发保证。上游连接超时 10 秒、读取等待 90 秒，拉取上游响应预算约 300 秒。不自动重发生成请求。
+- 不把消息正文写进网关数据库。上游收到请求内容，仍应避免提交不适合外发的信息。避免记录请求头、请求体和凭据。原生使用安全 Cookie 时需 HTTPS。
+
+## 备份和恢复
+
+原生运行 python backup.py 立即生成快照，python backup.py loop 每小时一次。Compose 的 snapshots 自动运行，保留最近 168 份 Fernet 加密快照，快照不包含有效登录会话。备份在本机并不防主机损坏。请离线保存 private/backup.key 以及管理员配置，并限制读取权限。Compose 可在受保护的终端执行以下操作，勿提交导出的密钥。
+
+```sh
+umask 077
+mkdir -m 700 -p private
+docker compose cp gateway:/srv/private/backup.key private/backup.key
+docker compose cp gateway:/srv/private/auth.json private/auth.json
+```
+
+可选异地复制脚本只适用于 Compose。先在宿主机准备受限 SSH 账号、专用密钥与已核验的 known_hosts。配置 BACKUP_HOST 为 SSH 配置别名，BACKUP_PATH 为目标绝对目录，每天定时运行 sh offsite.sh。脚本只发送加密快照，不传密钥。异地保存周期和失败告警由目标方配置。
+
+恢复时先停服并保全当前数据。使用与快照匹配的 private/backup.key，在本机虚拟环境执行 python backup.py restore backups/文件名.enc fresh。目标目录必须不存在。脚本验证密文和 SQLite 后创建 fresh/gateway.db。原生可指定 DATA_DIR=fresh 启动隔离验证。Compose 需将验证后的库导入新的空卷，确保 UID 10001 可写。恢复到较早快照会回退交易和会话外的安全状态，须逐笔核对快照之后的入账、消费及退款，检查暂停名单、轮换可能恢复有效的旧密钥，再开放流量。备份不能恢复 .env 或丢失的备份密钥。
+
+## 测试
+
+运行 python -m unittest -v。使用临时数据库和模拟上游，无需生产密钥。正式开放前请在独立环境验证证书、反向代理、实际模型用量与账单、外部告警、快照异地恢复。

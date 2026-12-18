@@ -1,0 +1,66 @@
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    stop_grace_period: 315s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)"]
+      interval: 30s
+      retries: 3
+    volumes:
+      - records:/srv/data
+      - config:/srv/private:ro
+    environment:
+      MESSAGES_URL: ${MESSAGES_URL:-}
+      MODEL: ${MODEL:-}
+      MODEL_KEY: ${MODEL_KEY:-}
+      POOL_MONTH: ${POOL_MONTH:-}
+      MEMBER_DAY: ${MEMBER_DAY:-}
+      MEMBER_MONTH: ${MEMBER_MONTH:-}
+      OUTPUT_PRICE: ${OUTPUT_PRICE:-}
+      INPUT_PRICE: ${INPUT_PRICE:-}
+      CNY_PER_USD: ${CNY_PER_USD:-}
+      MARKUP: ${MARKUP:-}
+      ALERT_URL: ${ALERT_URL:-}
+      CACHE_READ_PRICE: ${CACHE_READ_PRICE:-}
+      CACHE_WRITE_PRICE: ${CACHE_WRITE_PRICE:-}
+      LOCAL_HTTP: "0"
+      FORWARDED_ALLOW_IPS: "*"
+  setup:
+    build: .
+    profiles: [tools]
+    command: python initialize.py
+    volumes:
+      - config:/srv/private
+  snapshots:
+    build: .
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+    command: python backup.py loop
+    network_mode: none
+    volumes:
+      - records:/srv/data
+      - config:/srv/private:ro
+      - snapshots:/srv/backups
+  https:
+    image: caddy:2-alpine
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+    ports: ["80:80","443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+volumes:
+  config:
+  records:
+  snapshots:
+  tls:
