@@ -55,7 +55,7 @@ by("menu").onclick = () => document.body.classList.toggle("fold");
 by("shade").onclick = fold;
 function pop(title, html, lock = false) {
   fold();
-  $("h2").textContent = title;
+  $("dialog h2").textContent = title;
   box.innerHTML = html;
   by("err").textContent = "";
   by("close").hidden = lock;
@@ -66,6 +66,7 @@ function pop(title, html, lock = false) {
 }
 by("close").onclick = () => dialog.close();
 function warn(e) {
+  if (e.name === "TimeoutError") e = Error("查询超时，请检查网络后重新查询");
   if (dialog.open) {
     by("err").textContent = e.message;
     return;
@@ -76,29 +77,40 @@ function warn(e) {
   clearTimeout(timer);
   timer = setTimeout(() => (t.hidden = true), 3500);
 }
-async function call(path, method = "GET", body, signal) {
+async function call(path, method = "GET", body, signal, nonce) {
   let r = await fetch(path, {
     method,
-    signal,
+    signal: signal ?? (method === "GET" ? AbortSignal.timeout?.(15000) : undefined),
     headers: {
       "X-MG": "1",
-      ...(method === "POST" ? { "Idempotency-Key": crypto.randomUUID() } : {}),
+      ...(me?.id && path.startsWith("/v1/")
+        ? { "X-Member": String(me.id) }
+        : {}),
+      ...(method === "POST"
+        ? { "Idempotency-Key": nonce || crypto.randomUUID() }
+        : {}),
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw Error((await r.json()).detail || "请求失败");
+  if (!r.ok) {
+    if (r.status === 401 && me && path.startsWith("/v1/"))
+      throw Error("登录已过期，请保存当前内容后刷新登录");
+    const info = await r.json().catch(() => ({}));
+    throw Error(info.detail || "请求未完成，请检查网络或稍后重试");
+  }
   return signal ? r : r.json();
 }
 async function refresh() {
   me = await call("/v1/usage");
-  by("model").textContent = me.model + " ⌄";
+  restore();
+  updateTitle();
   by("remaining").textContent = "余额 ¥" + me.cash.spendable;
   by("name").textContent = me.name;
   by("avatar").textContent = me.name[0];
   by("role").textContent = "成员";
 
-  by("state").textContent = me.demo ? "本地演示" : "已配置上游";
+  by("state").textContent = me.demo ? "本地演示" : "服务状态";
 }
 function login() {
   pop(
@@ -123,7 +135,7 @@ function login() {
     }
   };
 }
-refresh().catch(login);
+
 by("logout").onclick = async () => {
   try {
     await call("/auth/logout", "POST");
@@ -235,7 +247,7 @@ by("usage").onclick = async () => {
         '<p class="muted">占用包括预扣和已结算费用，按 UTC 自然日和自然月统计。' +
         (me.demo
           ? "演示回复不收费。"
-          : "每百万 Token 售价（元） · 输入 " +
+          : "默认模型每百万 Token 售价（元） · 输入 " +
             me.prices.input_tokens +
             "，输出 " +
             me.prices.output_tokens +
@@ -249,7 +261,7 @@ by("usage").onclick = async () => {
     warn(e);
   }
 };
-by("model").onclick = by("api").onclick = () => {
+by("api").onclick = () => {
   pop(
     "API 接入",
     '<p>请使用独立 API 密钥。每次新请求用新编号，同一请求重试沿用原编号。</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><button class="outline">复制示例</button>',
@@ -260,7 +272,7 @@ by("model").onclick = by("api").onclick = () => {
     '/v1/messages \\\n  -H "Authorization: Bearer $MG_KEY" \\\n  -H "Idempotency-Key: $REQUEST_ID" -H "Content-Type: application/json" \\\n  -d ' +
     "'" +
     JSON.stringify({
-      model: me.model,
+      model: picked(),
       max_tokens: 512,
       stream: true,
       messages: [{ role: "user", content: "你好" }],
@@ -268,10 +280,14 @@ by("model").onclick = by("api").onclick = () => {
     "'";
   $("#content button").onclick = () => copy($("pre").textContent);
 };
-async function copy(t) {
+async function copy(t, button) {
   try {
     await navigator.clipboard.writeText(t);
-    by("err").textContent = "已复制";
+    if (button) {
+      let old = button.textContent;
+      button.textContent = "已复制";
+      setTimeout(() => (button.textContent = old), 1400);
+    } else by("err").textContent = "已复制";
   } catch {
     warn(Error("请手动选中复制"));
   }
@@ -288,34 +304,492 @@ document.querySelectorAll("#tips button").forEach(
       input.focus();
     }),
 );
+function action(label, run, style = "") {
+  const b = document.createElement("button");
+  b.textContent = label;
+  b.className = style;
+  b.onclick = run;
+  return b;
+}
+function element(tag, cls, text = "") {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+}
+const yuan = (n) =>
+  "¥" +
+  Number(n.toFixed(6)).toLocaleString("zh-CN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  });
+const delay = (n) =>
+  n == null ? "—" : n < 1000 ? n + " ms" : (n / 1000).toFixed(2) + " 秒";
+const stateText = {
+  done: "已结算",
+  manual: "已核算",
+  review: "待核算",
+  open: "处理中",
+};
+function receiptText(r) {
+  let c = r.counts,
+    waiting = ["open", "review"].includes(r.state);
+  return [
+    r.model,
+    c.input_tokens != null ? "输入 " + c.input_tokens : null,
+    c.output_tokens != null ? "输出 " + c.output_tokens : null,
+    r.first_ms != null ? "首字 " + delay(r.first_ms) : null,
+    waiting ? stateText[r.state] + " · 冻结 " + yuan(r.held) : yuan(r.amount),
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
+}
+function detail(r) {
+  pop("请求详情", '<div id="rows"></div>');
+  const c = r.counts;
+  for (const [k, v] of [
+    ["状态", stateText[r.state]],
+    ["发送时间", new Date(r.ts * 1000).toLocaleString()],
+    ["模型", r.model],
+    [
+      "输入 / 输出 Token",
+      (c.input_tokens ?? "—") + " / " + (c.output_tokens ?? "—"),
+    ],
+    [
+      "缓存读取 / 写入",
+      (c.cache_read_input_tokens ?? 0) +
+        " / " +
+        (c.cache_creation_input_tokens ?? 0),
+    ],
+    ["首字 / 总耗时", delay(r.first_ms) + " / " + delay(r.total_ms)],
+    ["冻结金额", yuan(r.held)],
+    [
+      "实际扣款",
+      r.state === "review" || r.state === "open" ? "待确认" : yuan(r.amount),
+    ],
+    ["请求编号", r.nonce || "#" + r.id],
+  ]) {
+    let row = element("div", "row stat", k);
+    row.append(element("strong", "push", v));
+    by("rows").append(row);
+  }
+  box.append(action("返回请求列表", showBills, "outline"));
+}
+async function showBills() {
+  try {
+    const rows = await call("/v1/receipts");
+    pop(
+      "请求明细",
+      '<p class="muted">最近 50 次请求 · 仅显示本账号，金额单位为人民币</p>',
+    );
+    if (!rows.length)
+      box.append(element("p", "", "发送第一条消息后，可在这里核对用量。"));
+    for (let r of rows) {
+      let row = action("", () => detail(r), "choice");
+      row.append(
+        element(
+          "b",
+          "",
+          new Date(r.ts * 1000).toLocaleString() + " · " + stateText[r.state],
+        ),
+        element("small", "", receiptText(r)),
+      );
+      box.append(row);
+    }
+  } catch (e) {
+    warn(e);
+  }
+}
+by("bills").onclick = showBills;
+let selected,
+  profile,
+  remember = false,
+  storageKey;
+function picked() {
+  return selected || me.model;
+}
+function updateTitle() {
+  by("model").textContent = picked() + "  ⌄";
+  by("model").title = picked();
+}
+async function choose() {
+  if (controller) return;
+  try {
+    let list = await call("/v1/models");
+    pop(
+      "选择模型",
+      '<p class="muted">每百万 Token 售价（人民币） · 切换后会携带当前对话上下文。</p>',
+    );
+    if (list.paused)
+      box.append(
+        element("p", "bad", "服务暂时暂停，约 " + list.paused + " 秒后再试。"),
+      );
+    for (let m of list.data) {
+      let b = action(
+        "",
+        () => {
+          selected = m.id;
+          updateTitle();
+          dialog.close();
+          input.focus();
+        },
+        "choice" + (picked() === m.id ? " chosen" : ""),
+      );
+      b.append(element("b", "", m.id + (picked() === m.id ? "   ✓" : "")));
+      const p = m.prices;
+      b.append(
+        element(
+          "div",
+          "",
+          list.demo
+            ? m.id === "code-demo"
+              ? "代码排版示例 · 免费"
+              : "基础对话示例 · 免费"
+            : "输入 " +
+                yuan(p.input_tokens) +
+                "   /   输出 " +
+                yuan(p.output_tokens),
+        ),
+      );
+      if (!list.demo)
+        b.append(
+          element(
+            "small",
+            "",
+            "缓存读 " +
+              yuan(p.cache_read_input_tokens) +
+              " · 缓存写 " +
+              yuan(p.cache_creation_input_tokens),
+          ),
+        );
+      b.append(
+        element(
+          "small",
+          "",
+          m.samples
+            ? "近 24 小时 · 完成 " +
+                m.completed +
+                "/" +
+                m.samples +
+                " · 平均首字 " +
+                delay(m.first_ms)
+            : "近 24 小时 · 暂无样本",
+        ),
+      );
+      box.append(b);
+    }
+  } catch (e) {
+    warn(e);
+  }
+}
+by("model").onclick = choose;
+by("state").onclick = async () => {
+  try {
+    let list = await call("/v1/models");
+    pop(
+      "服务状态",
+      '<p class="muted">近 7 天实际请求 · UTC 日期 · 已排除用户主动断开。数字为完成数 / 总数，空白日期不计入成功率。</p>',
+    );
+    box.append(
+      element(
+        "p",
+        list.paused ? "bad" : "",
+        list.paused
+          ? "上游暂时暂停，约 " + list.paused + " 秒后可重试"
+          : list.demo
+            ? "本地演示 · 以下仅为演示请求"
+            : "网关可访问 · 以下为历史观测",
+      ),
+    );
+    for (const m of list.data) {
+      let card = element("div", "stat");
+      card.append(
+        element("strong", "", m.id),
+        element("p", "muted", "近 24 小时平均首字 " + delay(m.first_ms)),
+      );
+      let week = element("div", "week");
+      for (let d = list.day - 6; d <= list.day; d++) {
+        let day = m.days.find((x) => x.day === d),
+          col = element("div", "");
+        col.append(
+          element(
+            "small",
+            "",
+            new Date(d * 86400000).toISOString().slice(5, 10).replace("-", "/"),
+          ),
+          element(
+            "div",
+            !day
+              ? "stripe"
+              : day.samples === day.completed
+                ? "stripe ok"
+                : "stripe warn",
+          ),
+          element("small", "", day ? day.completed + "/" + day.samples : "—"),
+        );
+        week.append(col);
+      }
+      card.append(week);
+      box.append(card);
+    }
+    box.append(action("选择模型", choose, "outline"));
+  } catch (e) {
+    warn(e);
+  }
+};
+const theme = by("theme");
+function dark(on) {
+  document.body.dataset.mgTheme = on ? "dark" : "light";
+  theme.textContent = on ? "☀" : "☾";
+  theme.title = on ? "切换浅色" : "切换深色";
+}
+try {
+  dark(localStorage.getItem("mg:theme") === "dark");
+} catch {
+  dark(false);
+}
+theme.onclick = () => {
+  dark(document.body.dataset.mgTheme !== "dark");
+  try {
+    localStorage.setItem(
+      "mg:theme",
+      document.body.dataset.mgTheme,
+    );
+  } catch {}
+};
+
+function restore() {
+  if (profile === me.id) return;
+  profile = me.id;
+  storageKey = "mg:chat:v2:" + profile;
+  chats = [];
+  chat = [];
+  selected = me.model;
+  remember = false;
+  try {
+    let saved = localStorage.getItem(storageKey);
+    if (saved) {
+      chats = JSON.parse(saved).filter(
+        (c) => Array.isArray(c) && c[0]?.role === "user",
+      );
+      remember = true;
+    }
+  } catch {
+    warn(Error("本地记录不可用，已切换至仅本页"));
+  }
+  render();
+}
+function save() {
+  if (!remember) return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(chats));
+  } catch {
+    warn(Error("未能保存，请先导出重要对话或清理本地空间。"));
+  }
+}
+by("store").onclick = () => {
+  if (remember) {
+    if (!confirm("关闭并清除此账号在本机保存的对话？当前页面仍保留会话。"))
+      return;
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      return warn(Error("无法清除浏览器存储"));
+    }
+    remember = false;
+  } else {
+    if (
+      !confirm(
+        "对话会以明文保存在本浏览器，退出账号后仍保留。请仅在个人设备上启用。",
+      )
+    )
+      return;
+    remember = true;
+    save();
+  }
+  sidebar();
+};
+function sidebar() {
+  by("store").textContent = remember ? "本机保存 ✓" : "仅本页 ⌄";
+  by("history").replaceChildren();
+  let q = by("find").value.toLowerCase().trim();
+  for (let c of chats) {
+    if (q && !c.some((m) => m.content.toLowerCase().includes(q))) continue;
+    let b = action(
+      c[0].content.slice(0, 48),
+      () => openChat(c),
+      c === chat ? "active" : "",
+    );
+    by("history").append(b);
+  }
+  if (!by("history").childElementCount)
+    by("history").append(
+      element(
+        "p",
+        "muted empty",
+        q ? "未找到匹配的对话" : "新对话会出现在这里",
+      ),
+    );
+}
+by("find").oninput = sidebar;
+by("more").onclick = () => {
+  if (controller) return;
+  pop("对话选项", "");
+  box.append(
+    action(
+      "导出 Markdown",
+      () => {
+        let file = new Blob(
+          [
+            chat
+              .map(
+                (m) =>
+                  "## " +
+                  (m.role === "user" ? "我" : m.model || "助手") +
+                  "\n\n" +
+                  m.content,
+              )
+              .join("\n\n"),
+          ],
+          { type: "text/markdown;charset=utf-8" },
+        );
+        let a = document.createElement("a");
+        a.href = URL.createObjectURL(file);
+        a.download = "MiniGateway-" + Date.now() + ".md";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+        dialog.close();
+      },
+      "choice",
+    ),
+    action(
+      "删除这段对话",
+      () => {
+        if (confirm("删除当前对话？已产生的账单会保留。")) {
+          chats = chats.filter((c) => c !== chat);
+          save();
+          dialog.close();
+          openChat([]);
+        }
+      },
+      "choice bad",
+    ),
+  );
+};
 function render() {
   thread.replaceChildren();
   section.classList.toggle("chat", !!chat.length);
-  for (let m of chat) {
-    let a = document.createElement("article");
-    a.className = m.role;
-    a.textContent = m.content;
+  by("title").textContent = chat[0]?.content.slice(0, 42) || "对话";
+  by("more").hidden = !chat.length;
+  by("notice").hidden = true;
+  for (let [idx, m] of chat.entries()) {
+    let a = element("article", m.role);
+    if (m.role === "user") {
+      a.textContent = m.content;
+    } else {
+      let answer = element("div", "answer");
+      window.renderAnswer(answer, m.content, copy);
+      a.append(answer);
+      let tools = element("div", "actions row");
+      if (m.receipt)
+        tools.append(
+          action(receiptText(m.receipt), () => detail(m.receipt), "receipt"),
+        );
+      else if (m.nonce)
+        tools.append(action("查看扣费状态", () => lookup(m, true), "receipt"));
+      if (m.content)
+        tools.append(action("复制", (e) => copy(m.content, e.currentTarget)));
+      if (m.issue) a.append(element("div", "bad", m.issue));
+      if (
+        m.nonce &&
+        (!m.receipt || ["open", "review"].includes(m.receipt.state))
+      )
+        tools.append(action("刷新状态", () => lookup(m, true)));
+      if (idx === chat.length - 1) {
+        if (!m.receipt && m.issue)
+          tools.append(action("原编号重试", () => retry(m)));
+        tools.append(
+          action("编辑提问", () => branch(false)),
+          action("重新生成", () => branch(true)),
+        );
+      }
+      a.append(tools);
+    }
     thread.append(a);
   }
   thread.scrollTop = thread.scrollHeight;
-  by("history").replaceChildren();
-  for (let c of chats) {
-    let b = document.createElement("button");
-    b.textContent = c[0].content.slice(0, 38);
-    b.classList.toggle("active", c === chat);
-    b.onclick = () => openChat(c);
-    by("history").append(b);
-  }
+  sidebar();
 }
 function openChat(c) {
   if (controller) return warn(Error("请先停止生成"));
   fold();
   chat = c;
   input.value = "";
+  resize();
   render();
   input.focus();
+  let last = c.at(-1);
+  if (
+    last?.nonce &&
+    (!last.receipt || ["open", "review"].includes(last.receipt.state))
+  )
+    lookup(last);
+}
+function branch(run) {
+  if (controller) return;
+
+  if (run && !confirm("将发起新请求，按当前模型重新计费。继续吗？")) return;
+  let question = chat.at(-2).content;
+  chat = chat.slice(0, -2);
+
+  input.value = question;
+  resize();
+  render();
+  input.focus();
+  if (run) send();
+}
+async function query(m) {
+  const [r] = await call("/v1/receipts?nonce=" + encodeURIComponent(m.nonce));
+  if (r) m.receipt = r;
+  return r;
+}
+async function lookup(m, show = false) {
+  try {
+    const r = await query(m);
+    if (!r) {
+      if (show) warn(Error("未查询到已受理记录，可以使用原编号重试。"));
+      return;
+    }
+    save();
+    if (!controller && chat.includes(m)) render();
+    if (show) detail(r);
+  } catch (e) {
+    if (show) warn(e);
+  }
+}
+async function retry(m) {
+  if (controller || m !== chat.at(-1)) return;
+  let current = chat;
+  try {
+    if (await query(m)) {
+      save();
+      if (current === chat) {
+        render();
+        detail(m.receipt);
+      }
+      return;
+    }
+    if (current === chat && m === chat.at(-1) && !controller) await request(m);
+  } catch (e) {
+    warn(e);
+  }
 }
 by("new").onclick = () => openChat([]);
+function resize() {
+  input.style.height = "auto";
+  input.style.height = Math.min(180, Math.max(62, input.scrollHeight)) + "px";
+}
+input.oninput = resize;
 input.onkeydown = (e) => {
   if (!e.isComposing && e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
@@ -323,57 +797,90 @@ input.onkeydown = (e) => {
   }
 };
 by("send").onclick = () => (controller ? controller.abort() : send());
-async function send() {
+function send() {
   let text = input.value.trim();
-  if (!text || !me) return;
-  if (!chat.length) chats.unshift(chat);
-  chat.push({ role: "user", content: text });
+  if (!text || !me || controller) return;
+  if (
+    chat.at(-1)?.issue &&
+    chat.at(-2)?.content === text &&
+    !confirm("这会创建新请求并可能再次扣费。建议先查看原请求状态。仍要继续？")
+  )
+    return;
+  const i = chats.indexOf(chat);
+  if (i >= 0) chats.splice(i, 1);
+  chats.unshift(chat);
+  const m = {
+    role: "assistant",
+    model: picked(),
+    nonce: crypto.randomUUID(),
+    content: "",
+    issue: "上次请求中断，请先查询状态。",
+  };
+  chat.push({ role: "user", content: text }, m);
   input.value = "";
-  render();
+  resize();
+  request(m);
+}
+async function request(m) {
   controller = new AbortController();
+  save();
+  render();
   by("send").textContent = "■";
   by("send").title = "停止";
-  let a = document.createElement("article");
-  thread.append(a);
+  by("model").disabled = true;
+  let a = thread.lastElementChild;
   a.textContent = "正在生成…";
   let result = "";
   try {
+    const messages = chat
+      .slice(0, -1)
+      .filter(
+        (x, i) =>
+          x.content &&
+          (x.role !== "user" || i === chat.length - 2 || chat[i + 1]?.content),
+      )
+      .map(({ role, content }) => ({ role, content }));
     let r = await call(
       "/v1/messages",
       "POST",
-      { model: me.model, max_tokens: 2048, stream: true, messages: chat },
+      { model: m.model, max_tokens: 2048, stream: true, messages },
       controller.signal,
+      m.nonce,
     );
     let buf = "",
       done = false;
-    for await (let chunk of r.body.pipeThrough(new TextDecoderStream())) {
+    for await (const chunk of r.body.pipeThrough(new TextDecoderStream())) {
       let lines = (buf + chunk).split("\n");
       buf = lines.pop();
-      for (let line of lines)
+      let follow =
+        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90;
+      for (const line of lines)
         if (line.startsWith("data:")) {
           let event = JSON.parse(line.slice(5));
-          if (event.type === "error") throw Error("上游流中断");
+          if (event.type === "error") throw Error("服务中断，已保留收到的部分");
           if (event.type === "message_stop") done = true;
-          if (event.delta?.text) {
-            result += event.delta.text;
-            a.textContent = result;
-            thread.scrollTop = thread.scrollHeight;
-          }
+          if (event.delta?.text) result += event.delta.text;
         }
+      if (result) a.textContent = result;
+      if (follow) thread.scrollTop = thread.scrollHeight;
     }
-    if (!done || !result) throw Error("未收到完整文本");
+    if (!done || !result) throw Error("未收到完整回复");
+    m.issue = "";
   } catch (e) {
-    warn(e.name === "AbortError" ? Error("已停止生成") : e);
+    m.issue = e.name === "AbortError" ? "已停止生成" : e.message;
   } finally {
-    if (result) chat.push({ role: "assistant", content: result });
-    else {
-      input.value = chat.pop().content;
-      if (!chat.length) chats.shift();
-    }
+    m.content = result;
+    try {
+      await query(m);
+      await refresh();
+    } catch {}
     controller = null;
+    by("model").disabled = false;
     by("send").innerHTML = icon("up");
     by("send").title = "发送";
+    save();
     render();
-    refresh().catch(warn);
   }
 }
+
+refresh().catch(login);

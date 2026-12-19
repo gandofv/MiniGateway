@@ -17,6 +17,8 @@ services:
       MESSAGES_URL: ${MESSAGES_URL:-}
       MODEL: ${MODEL:-}
       MODEL_KEY: ${MODEL_KEY:-}
+      EXTRA_MODELS: ${EXTRA_MODELS:-}
+      ALLOW_SDK_IDS: ${ALLOW_SDK_IDS:-0}
       POOL_MONTH: ${POOL_MONTH:-}
       MEMBER_DAY: ${MEMBER_DAY:-}
       MEMBER_MONTH: ${MEMBER_MONTH:-}

@@ -7,3 +7,5 @@ private/
 backups/
 *.enc
 *.db*
+
+node_modules/

@@ -1,3 +1,4 @@
+import re
 import monitor
 import fcntl
 import os, sqlite3, secrets, hashlib, time, asyncio, json
@@ -103,6 +104,100 @@ rates = dict(
 )
 
 
+# One trusted Messages endpoint. Never accept an upstream URL or price from members.
+def catalogue():
+    options = {model: rates}
+    if not url:
+        return {model: rates, "code-demo": rates}
+    for name, price in json.loads(os.environ.get("EXTRA_MODELS") or "{}").items():
+        if not re.fullmatch(r"[a-zA-Z0-9._:-]{1,96}", name) or name in options:
+            raise ValueError("Invalid or duplicate model ID")
+        values = {}
+        for k in rates:
+            value = (
+                price.get(k, price["input_tokens"])
+                if k.startswith("cache_")
+                else price[k]
+            )
+            x = Decimal(str(value)) * 1000
+            if not (0 < x <= 10000000 and x == int(x)):
+                raise ValueError("Invalid model price")
+            values[k] = int(x)
+        options[name] = values
+    return options
+
+
+options = catalogue()
+if not re.fullmatch(r"[a-zA-Z0-9._:-]{1,96}", model):
+    raise ValueError("Invalid MODEL")
+sql(
+    """CREATE TABLE IF NOT EXISTS performance(entry INTEGER PRIMARY KEY,model TEXT,ts INTEGER,status INTEGER,first_ms INTEGER,total_ms INTEGER)"""
+)
+sql("CREATE INDEX IF NOT EXISTS perf_window ON performance(model,ts)")
+
+
+@app.get("/v1/models")
+def models(u=Depends(user)):
+    data = []
+    for name, prices in options.items():
+        sample = sql(
+            """SELECT count(*) samples, sum(status=200) completed,
+        round(avg(CASE WHEN status=200 THEN first_ms END)) first_ms
+        FROM performance WHERE model=? AND ts>=unixepoch()-86400 AND status!=499""",
+            (name,),
+        )[0]
+        days = sql(
+            "SELECT ts/86400 day,count(*) samples,sum(status=200) completed FROM performance WHERE model=? AND ts >= (unixepoch()/86400-6)*86400 AND status!=499 GROUP BY day",
+            (name,),
+        )
+        data.append(
+            dict(
+                id=name,
+                type="model",
+                display_name=name,
+                days=days,
+                prices={k: v * factor / 1e9 if url else 0 for k, v in prices.items()},
+                **sample,
+            )
+        )
+    return dict(
+        day=int(time.time() // 86400),
+        sdk_ids=os.getenv("ALLOW_SDK_IDS") == "1",
+        data=data,
+        has_more=False,
+        first_id=model,
+        last_id=data[-1]["id"],
+        paused=max(0, int(monitor.until - time.monotonic() + 0.99)),
+        demo=not url,
+    )
+
+
+@app.get("/v1/receipts")
+def receipts(nonce: str | None = None, u=Depends(user)):
+    rows = sql(
+        """SELECT l.id,l.ts,l.nonce,l.state,l.unit,l.counts,l.hold_cny,
+    coalesce(-f.amount,0) amount,p.status,p.first_ms,p.total_ms
+    FROM ledger l LEFT JOIN funds f ON f.ref='usage:'||l.id
+    LEFT JOIN performance p ON p.entry=l.id
+    WHERE l.uid=? AND (? IS NULL OR l.nonce=?) ORDER BY l.id DESC LIMIT 50""",
+        (u["id"], nonce, nonce),
+    )
+    for r in rows:
+        r["model"] = json.loads(r.pop("unit") or "{}").get("model", "—")
+        r["counts"] = json.loads(r.get("counts") or "{}")
+        r["amount"] /= billing.CNY
+        r["held"] = (
+            r.pop("hold_cny") / billing.CNY if r["state"] in ("open", "review") else 0
+        )
+        r.pop("hold_cny", None)
+    return rows
+
+
+@app.get("/render.js")
+def render_js():
+    return FileResponse(root / "render.js", media_type="application/javascript")
+
+
 def balances(db, uid, ts):
     month = int(
         datetime.fromtimestamp(ts, timezone.utc)
@@ -148,7 +243,7 @@ def wallet(uid):
     return {"wallet": data, "cash": billing.snapshot(uid)}
 
 
-def reserve(uid, ts, amount, keyhash=None, nonce=None, session=None):
+def reserve(uid, ts, amount, keyhash=None, nonce=None, session=None, chosen=None):
     with billing.tx() as db:
         if uid:
             account = db.execute(
@@ -207,7 +302,14 @@ def reserve(uid, ts, amount, keyhash=None, nonce=None, session=None):
                 frozen,
                 factor,
                 nonce,
-                json.dumps(dict(model=model, rates=rates, fx=fx, markup=markup)),
+                json.dumps(
+                    dict(
+                        model=chosen or model,
+                        rates=options[chosen or model],
+                        fx=fx,
+                        markup=markup,
+                    )
+                ),
             ),
         ).lastrowid
 
@@ -474,11 +576,13 @@ async def demo(body):
         + body["messages"][-1]["content"][:80]
         + "」。\n\n你可以测试流式输出、停止生成和查看用量。接入模型后，这里会显示真实回答。"
     )
+    if body["model"] == "code-demo":
+        answer = "**代码演示 · Python**\n\n用集合记录已见元素，保持原来的顺序。\n\n```python\ndef unique(items):\n    seen = set()\n    for item in items:\n        if item not in seen:\n            seen.add(item)\n            yield item\n```\n\n平均时间复杂度为 **O(n)**。这是本地固定示例。"
     msg = dict(
         id="msg_" + secrets.token_hex(8),
         type="message",
         role="assistant",
-        model=model,
+        model=body["model"],
         usage={"input_tokens": 0, "output_tokens": 0},
         stop_reason=None,
         stop_sequence=None,
@@ -513,6 +617,50 @@ async def demo(body):
     yield event("message_stop")
 
 
+def valid_content(content, role):
+    if isinstance(content, str):
+        return True
+    if not isinstance(content, list) or not content:
+        return False
+    for block in content:
+        if not isinstance(block, dict):
+            return False
+        kind = block.get("type")
+        if kind == "text" and isinstance(block.get("text"), str):
+            continue
+        if not url:
+            return False
+        if (
+            role == "assistant"
+            and kind == "tool_use"
+            and isinstance(block.get("name"), str)
+            and isinstance(block.get("id"), str)
+            and isinstance(block.get("input"), dict)
+        ):
+            continue
+        if (
+            role == "user"
+            and kind == "tool_result"
+            and isinstance(block.get("tool_use_id"), str)
+            and valid_content(block.get("content", ""), "result")
+        ):
+            continue
+        if role == "assistant" and kind in ("thinking", "redacted_thinking"):
+            continue
+        return False
+    return True
+
+
+def upstream_headers(req):
+    headers = {
+        "x-api-key": secret,
+        "anthropic-version": req.headers.get("anthropic-version", "2023-06-01"),
+    }
+    if req.headers.get("anthropic-beta"):
+        headers["anthropic-beta"] = req.headers["anthropic-beta"]
+    return headers
+
+
 @app.post("/v1/messages")
 async def messages(req: Request, u=Depends(user)):
     raw = bytearray()
@@ -524,7 +672,7 @@ async def messages(req: Request, u=Depends(user)):
         b = json.loads(raw)
         if not (
             isinstance(b, dict)
-            and b.get("model") == model
+            and b.get("model") in options
             and type(b.get("stream", False)) == bool
         ):
             raise ValueError
@@ -534,7 +682,8 @@ async def messages(req: Request, u=Depends(user)):
             isinstance(b["messages"], list)
             and b["messages"]
             and all(
-                m["role"] in ("user", "assistant") and isinstance(m["content"], str)
+                m["role"] in ("user", "assistant")
+                and valid_content(m["content"], m["role"])
                 for m in b["messages"]
             )
         ):
@@ -542,32 +691,55 @@ async def messages(req: Request, u=Depends(user)):
     except (ValueError, KeyError, TypeError, AssertionError, RecursionError):
         raise HTTPException(400, "请检查模型、文本消息及 max_tokens (1–4096)")
     if (
-        not isinstance(b.get("system", ""), str)
+        not valid_content(b.get("system", ""), "system")
         or any(set(m) != {"role", "content"} for m in b["messages"])
         or type(b.get("temperature", 0)) not in (int, float)
         or not 0 <= b.get("temperature", 0) <= 1
     ):
-        raise HTTPException(400, "仅支持纯文本及有效温度参数")
+        raise HTTPException(400, "请检查文本块、工具格式和温度参数")
+    tools = b.get("tools", [])
+    if not isinstance(tools, list) or not all(
+        isinstance(t, dict)
+        and t.get("type", "custom") == "custom"
+        and isinstance(t.get("name"), str)
+        and isinstance(t.get("input_schema"), dict)
+        for t in tools
+    ):
+        raise HTTPException(400, "仅支持客户端定义的工具")
+    if not url:
+        if tools:
+            raise HTTPException(400, "本地演示不调用工具")
+        for m in b["messages"]:
+            if isinstance(m["content"], list):
+                m["content"] = "".join(x["text"] for x in m["content"])
+    chosen = b["model"]
+    prices = options[chosen]
     uid = u["id"]
     n = busy.get(uid, 0)
     if n >= 2 or sum(busy.values()) >= 10:
         raise HTTPException(429, "并发已达上限")
     if url:
         monitor.before()
-    nonce = billing.reference(req.headers.get("idempotency-key"))
+    key = req.headers.get("idempotency-key")
+    if not key and credential(req) and os.getenv("ALLOW_SDK_IDS") == "1":
+        key = secrets.token_hex(16)
+    nonce = billing.reference(key)
     cap_in = len(raw) + 64 * len(b["messages"]) + 256
     ts = int(time.time())
     entry = reserve(
         uid,
         ts,
-        cap_in * max(inrate, cache_read, cache_write) + b["max_tokens"] * outrate,
+        cap_in * max(v for k, v in prices.items() if k != "output_tokens")
+        + b["max_tokens"] * prices["output_tokens"],
         digest(credential(req)) if credential(req) else None,
         nonce,
         digest(req.cookies.get("mg_u", "")),
+        chosen,
     )
     deadline = time.monotonic() + 300
     busy[uid] = n + 1
     start = time.monotonic()
+    first_ms = None
     ended = False
     output_final = False
     status = 499
@@ -585,7 +757,7 @@ async def messages(req: Request, u=Depends(user)):
             and "input_tokens" in counts
             and "output_tokens" in counts
         ):
-            cost = sum(v * rates[k] for k, v in counts.items())
+            cost = sum(v * prices[k] for k, v in counts.items())
         rid = (
             (
                 upstream.headers.get("request-id")
@@ -595,6 +767,17 @@ async def messages(req: Request, u=Depends(user)):
             else ""
         )
         with billing.tx() as db:
+            db.execute(
+                "INSERT INTO performance VALUES(?,?,?,?,?,?)",
+                (
+                    entry,
+                    chosen,
+                    ts,
+                    status,
+                    first_ms,
+                    int((time.monotonic() - start) * 1000),
+                ),
+            )
             billing.settle(db, entry, cost, rid=rid, counts=json.dumps(counts))
             db.execute(
                 "INSERT INTO logs VALUES(?,?,?,?,?)",
@@ -611,9 +794,11 @@ async def messages(req: Request, u=Depends(user)):
             monitor.record(status if cost is not None or status != 200 else 502)
 
     def meter(line):
-        nonlocal status, ended, output_final
+        nonlocal status, ended, output_final, first_ms
         try:
             obj = json.loads(line)
+            if first_ms is None and obj.get("delta", {}).get("text"):
+                first_ms = int((time.monotonic() - start) * 1000)
             if obj.get("type") == "error":
                 status = 502
             usage_obj = obj.get("message", obj).get("usage", {})
@@ -649,6 +834,15 @@ async def messages(req: Request, u=Depends(user)):
                     "stream",
                     "system",
                     "temperature",
+                    "tools",
+                    "tool_choice",
+                    "stop_sequences",
+                    "top_p",
+                    "top_k",
+                    "thinking",
+                    "output_config",
+                    "metadata",
+                    "cache_control",
                 )
                 if k in b
             }
@@ -656,7 +850,7 @@ async def messages(req: Request, u=Depends(user)):
                 "POST",
                 url,
                 json=payload,
-                headers={"x-api-key": secret, "anthropic-version": "2023-06-01"},
+                headers=upstream_headers(req),
             )
             upstream = await asyncio.wait_for(
                 client.send(request, stream=True), timeout=100
@@ -690,7 +884,9 @@ async def messages(req: Request, u=Depends(user)):
             data = b"".join([c async for c in source])
             status = 200
             meter(data)
-            return Response(data, media_type="application/json")
+            return Response(
+                data, media_type="application/json", headers={"Idempotency-Key": nonce}
+            )
     except (httpx.HTTPError, TimeoutError):
         status = 502
         raise HTTPException(502, "模型服务暂时不可用")
@@ -711,6 +907,8 @@ async def messages(req: Request, u=Depends(user)):
                     if line.startswith(b"data:"):
                         meter(line[5:])
                 yield c
+            if buf.startswith(b"data:"):
+                meter(buf[5:])
             if status == 499:
                 status = 200 if ended else 502
         except (httpx.HTTPError, TimeoutError):
@@ -729,5 +927,9 @@ async def messages(req: Request, u=Depends(user)):
     return Stream(
         chunks(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "Idempotency-Key": nonce,
+        },
     )

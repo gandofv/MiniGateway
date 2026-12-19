@@ -101,6 +101,8 @@ def install(app, sql):
             )
         if not rows:
             raise HTTPException(401, "密钥无效或账号暂停")
+        if not key and req.headers.get("x-member") not in (None, str(rows[0]["id"])):
+            raise HTTPException(409, "当前浏览器已切换账号，请刷新后再操作")
         return rows[0]
 
     @app.post("/admin/login")

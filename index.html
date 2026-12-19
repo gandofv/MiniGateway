@@ -9,6 +9,8 @@
       box-sizing: border-box;
     }
     body {
+      color-scheme: only light;
+      --hint: #746e65;
       margin: 0;
       color: #34312c;
       background: #faf9f5;
@@ -23,6 +25,14 @@
     textarea {
       font: inherit;
       color: inherit;
+    }
+    input::placeholder,
+    textarea::placeholder {
+      color: var(--hint);
+      opacity: 1;
+    }
+    .card:focus-within {
+      border-color: #c58770;
     }
     button {
       display: inline-flex;
@@ -89,7 +99,7 @@
     }
     .muted,
     small {
-      color: #807c73;
+      color: #6f685e;
       font-size: 12px;
     }
     #history {
@@ -332,6 +342,281 @@
         padding: 6px 10px;
       }
     }
+    #title,
+    #model {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    #title {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    #model {
+      display: block;
+      max-width: 52%;
+    }
+    #state {
+      flex: none;
+      cursor: pointer;
+    }
+    #find {
+      background: transparent;
+      margin-bottom: 5px;
+      padding: 8px 12px;
+    }
+    .empty {
+      padding: 0 10px;
+    }
+    #thread {
+      padding-right: 4px;
+      scrollbar-width: thin;
+    }
+    #thread .answer {
+      white-space: normal;
+      line-height: 1.76;
+    }
+    .answer h1,
+    .answer h2,
+    .answer h3 {
+      font: 600 1.22em/1.45 system-ui;
+      text-align: left;
+      margin: 1em 0 0.5em;
+    }
+    .answer p {
+      margin: 0.6em 0;
+    }
+    .answer blockquote {
+      border-left: 3px solid #c88767;
+      padding-left: 14px;
+      margin: 1em 0;
+      color: #70695e;
+    }
+    .answer :not(pre) > code {
+      background: #edeae2;
+      border-radius: 5px;
+      padding: 2px 4px;
+      color: #91472d;
+    }
+    .answer table {
+      display: block;
+      overflow: auto;
+      border-collapse: collapse;
+    }
+    .answer td,
+    .answer th {
+      padding: 6px 12px;
+      border: 1px solid var(--edge);
+    }
+    .answer a {
+      color: #a64f30;
+    }
+    .snippet {
+      overflow: hidden;
+      border-radius: 13px;
+      background: #272a29;
+      color: #efeee8;
+      margin: 14px 0;
+    }
+    .snippet .row {
+      background: #353835;
+      color: #ecebe2;
+      padding: 5px 12px;
+      font-size: 12px;
+    }
+    .snippet button {
+      color: inherit;
+      padding: 4px 8px;
+    }
+    .snippet button:hover {
+      background: #494c46;
+    }
+    .snippet pre {
+      overflow: auto;
+      font:
+        14px/1.65 ui-monospace,
+        Menlo,
+        monospace;
+      margin: 0;
+      padding: 15px 18px;
+    }
+    .hljs-keyword,
+    .hljs-selector-tag,
+    .hljs-tag {
+      color: #eea580;
+    }
+    .hljs-title,
+    .hljs-built_in,
+    .hljs-type {
+      color: #99cde6;
+    }
+    .hljs-comment {
+      color: #b0b5a9;
+    }
+    .hljs-number,
+    .hljs-attr {
+      color: #d9b1ed;
+    }
+    .hljs-string,
+    .hljs-literal {
+      color: #b7d994;
+    }
+    .actions {
+      flex-wrap: wrap;
+      gap: 4px;
+      white-space: normal;
+      margin-top: 12px;
+    }
+    .actions button {
+      padding: 5px 7px;
+      font-size: 12px;
+      color: #71695e;
+    }
+    .actions .receipt {
+      margin-right: auto;
+      padding-left: 0;
+      text-align: left;
+    }
+    .choice {
+      display: block;
+      width: 100%;
+      border: 1px solid var(--edge);
+      margin: 10px 0;
+      text-align: left;
+      padding: 13px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .choice small {
+      display: block;
+      margin-top: 4px;
+    }
+    .chosen {
+      border-color: #c66c49;
+      background: #faf1ea;
+    }
+    .bad {
+      color: #aa4129;
+      font-size: 13px;
+    }
+    #rows strong {
+      overflow-wrap: anywhere;
+      max-width: 66%;
+      text-align: right;
+    }
+    #history button {
+      font-size: 13px;
+    }
+    @media (max-width: 760px) {
+      header {
+        gap: 2px;
+      }
+      #tips {
+        margin-bottom: 0;
+      }
+      #model {
+        max-width: 43%;
+      }
+      .card {
+        padding: 13px;
+      }
+      .chat {
+        padding-bottom: 10px;
+      }
+      #title {
+        max-width: 36vw;
+      }
+      .actions .receipt {
+        width: 100%;
+        justify-content: flex-start;
+      }
+      .answer {
+        font-size: 15px;
+      }
+    }
+    #theme {
+      font-size: 19px;
+      margin-left: auto;
+    }
+    header #state {
+      margin-left: 0;
+      white-space: nowrap;
+    }
+    .week {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 5px;
+      text-align: center;
+    }
+    .week small {
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+    .stripe {
+      background: var(--edge);
+      height: 8px;
+      border-radius: 4px;
+      margin: 6px 0;
+    }
+    .stripe.ok {
+      background: #719671;
+    }
+    .stripe.warn {
+      background: #c07c41;
+    }
+    body[data-mg-theme="dark"] {
+      color-scheme: dark;
+      --hint: #bbb8b0;
+      background: #232321;
+      color: #edeae4;
+      --edge: #494943;
+      --accent: #b35839;
+    }
+    body[data-mg-theme="dark"] aside {
+      background: #1d1d1b;
+      border-color: var(--edge);
+    }
+    body[data-mg-theme="dark"] .card,
+    body[data-mg-theme="dark"] dialog,
+    body[data-mg-theme="dark"] input {
+      background: #2f2f2c;
+      color: inherit;
+    }
+    body[data-mg-theme="dark"] .user,
+    body[data-mg-theme="dark"] .avatar,
+    body[data-mg-theme="dark"] button:hover,
+    body[data-mg-theme="dark"] .active {
+      background: #403f3a;
+    }
+    body[data-mg-theme="dark"] .muted,
+    body[data-mg-theme="dark"] small,
+    body[data-mg-theme="dark"] .actions button,
+    body[data-mg-theme="dark"] #state,
+    body[data-mg-theme="dark"] .answer blockquote {
+      color: #bbb8b0;
+    }
+    body[data-mg-theme="dark"] .chosen,
+    body[data-mg-theme="dark"] .answer :not(pre) > code {
+      background: #4f3931;
+      color: #ffc5ab;
+    }
+    body[data-mg-theme="dark"] .answer a,
+    body[data-mg-theme="dark"] .bad,
+    body[data-mg-theme="dark"] #err {
+      color: #ffa988;
+    }
+    body[data-mg-theme="dark"] #land path {
+      fill: #232321;
+    }
+    @media (max-width: 760px) {
+      #title {
+        max-width: 30vw;
+      }
+      #theme {
+        padding-inline: 5px;
+      }
+    }
   </style>
   <aside>
     <div class="brand"><i data-i="brand"></i>MiniGateway</div>
@@ -340,7 +625,23 @@
 
     <button id="funds"><i data-i="key"></i>钱包与流水</button
     ><button id="api"><i data-i="code"></i>API 接入</button>
-    <div class="muted" style="margin: 30px 12px 10px">最近对话 · 仅本页</div>
+    <button id="bills"><i data-i="book"></i>请求明细</button>
+    <div class="row" style="margin: 18px 7px 8px">
+      <small>最近对话</small
+      ><button
+        id="store"
+        class="push"
+        style="width: auto; font-size: 12px; padding: 4px"
+      >
+        仅本页
+      </button>
+    </div>
+    <input
+      id="find"
+      type="search"
+      placeholder="搜索对话"
+      aria-label="搜索对话"
+    />
     <div id="history"></div>
     <div class="profile">
       <div class="avatar" id="avatar">M</div>
@@ -354,10 +655,10 @@
   <div id="shade"></div>
   <main>
     <header>
-      <button id="menu" title="侧边栏"><i data-i="panel"></i></button>对话<span
-        id="state"
-        >未连接</span
-      >
+      <button id="menu" title="侧边栏"><i data-i="panel"></i></button
+      ><strong id="title">对话</strong
+      ><button hidden id="more" title="对话选项">•••</button
+      ><button id="theme" aria-label="切换主题"></button><span id="state">未连接</span>
     </header>
     <section>
       <div id="welcome">
@@ -374,6 +675,7 @@
         <h1>今天想一起做点什么？</h1>
       </div>
       <div id="thread"></div>
+      <div id="notice" hidden></div>
       <div class="card">
         <textarea
           id="prompt"
@@ -405,5 +707,6 @@
     <div id="err" role="alert"></div>
   </dialog>
   <div hidden id="toast"></div>
+  <script src="/render.js"></script>
   <script src="/member.js"></script>
 </html>
