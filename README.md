@@ -1,6 +1,13 @@
-# MiniGateway · 成员体验版
+# MiniGateway · 运营与消费分析
 
 单台主机、一个管理员、最多 5 名成员。运行环境为 Python 3.12，macOS 或 Linux。单进程 SQLite，网关持有数据目录独占锁。不要启用多 worker、自动重载或共享网络磁盘。
+
+## 本次更新
+
+- 管理后台「利润分析」按成员或模型展示实扣收入、API 成本、毛利和毛利率。成员侧「消费分析」展示个人消费趋势、模型占比、日均消费及余额预计可用天数。
+- 两个视图均支持近 7 天、本月和近 30 天。按 UTC 请求发起日统计，包含今天。仅汇总有费率快照且已结算的请求，人工核销回计原请求日，未结算款另列。充值、退款不计入服务收入。成本按历史汇率和网关计量或人工核销值折算，需与上游账单核对。无收入时毛利率显示为「—」。
+- GET /admin/insights 需要管理员会话，GET /v1/insights 只返回当前成员数据。period 可选 7、month（默认）、30，金额单位为百万分之一元。日均包含无消费日期，预计天数仅按当前可用余额除以日均消费向下取整。
+- 新增 launch.py，提供云主机配置预检、首次初始化、启动和显式确认的付费联调。提交源码不会创建云资源或自动请求真实模型。
 
 ## Mac 本机演示
 
@@ -59,6 +66,27 @@ docker compose logs --tail=30 snapshots
 ```
 
 Compose 只发布 Caddy 的 80、443，网关仅在项目内部网络接受代理请求，禁止额外暴露端口或接入不可信容器。正式域名由 Caddy 自动申请证书。网关健康检查验证数据库可读，容器进程退出会重启，单纯 unhealthy 不会触发 Docker 自动重启。建议从另一台主机监测 /health、磁盘及最近快照时间。不要执行 docker compose down -v。Docker 环境与本地 Python 使用不同的数据目录。
+
+### 云主机部署助手
+
+在已安装 Python 3.10+、Docker 和支持 --wait 的 Compose v2 的 Linux 主机上运行。先完成上面的域名与防火墙配置。保持单实例，沿用原项目目录和数据卷，升级前备份。下面的助手可以替代上面的手动启动步骤。仅在新安装时执行 init，密钥只在服务器本机设置。不要将 .env、日志或配置展开结果贴到公开仓库。
+
+```sh
+# 首次演示，先填写 .env 中的 DOMAIN，清空 MESSAGES_URL 和 MODEL_KEY
+python3 launch.py check
+python3 launch.py init
+python3 launch.py start
+```
+
+真实模式应使用独立的生产数据卷。按下节填写真实配置。新生产卷首次启动前需执行 python3 launch.py init --live。已有管理员配置的实例跳过初始化。
+
+```sh
+python3 launch.py check --live
+python3 launch.py start --live
+python3 launch.py verify --live
+```
+
+预检检查域名格式、模式和必填项。start 会等待容器就绪，从主机通过域名检查 HTTPS /health。还需从外部网络检查访问与首字延迟。verify 默认只检查健康状态。要核对一次真实调用，在管理员后台给专用成员配置小额预算及余额后，运行 python3 launch.py verify --live --paid-probe。仅在确认域名属于自己后输入本站成员密钥，输入 YES 将发送一次最多输出 16 Token 的非流式请求并核对结算。超时先查原请求编号，勿直接重发。流式输出需另外在网页确认。
 
 ## 计费与风控
 

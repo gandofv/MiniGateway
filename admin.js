@@ -376,3 +376,4 @@ load().catch((e) => {
     error(e);
   }
 });
+$("insights").onclick = () => window.showInsights(true, period => api("insights?period=" + period));

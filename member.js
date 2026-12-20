@@ -884,3 +884,4 @@ async function request(m) {
 }
 
 refresh().catch(login);
+by("insights").onclick = () => window.showInsights(false, period => call("/v1/insights?period=" + period));

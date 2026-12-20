@@ -1,3 +1,5 @@
+from typing import Literal
+import insights
 import re
 import monitor
 import fcntl
@@ -933,3 +935,18 @@ async def messages(req: Request, u=Depends(user)):
             "Idempotency-Key": nonce,
         },
     )
+
+
+@app.get("/insights.js")
+def insights_js():
+    return FileResponse(root / "insights.js", media_type="application/javascript")
+
+
+@app.get("/admin/insights", dependencies=[Depends(owner)])
+def profit_overview(period: Literal["7", "30", "month"] = "month"):
+    return insights.overview(period)
+
+
+@app.get("/v1/insights")
+def spending_overview(period: Literal["7", "30", "month"] = "month", u=Depends(user)):
+    return insights.overview(period, u["id"])
