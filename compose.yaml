@@ -8,7 +8,7 @@ services:
     stop_grace_period: 315s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4)"]
-      interval: 30s
+      interval: 20s
       retries: 3
     volumes:
       - records:/srv/data

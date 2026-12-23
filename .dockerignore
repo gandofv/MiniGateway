@@ -9,3 +9,5 @@ backups/
 *.db*
 
 node_modules/
+
+.watchdog/

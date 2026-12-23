@@ -29,7 +29,7 @@ def overview(period, uid=None):
                coalesce(-f.amount,0) AS debit
          FROM ledger l LEFT JOIN keys k ON k.id=l.uid
          LEFT JOIN funds f ON f.ref='usage:'||l.id AND f.uid=l.uid AND f.kind='消费'
-         WHERE l.ts>=? AND l.ts<? AND l.unit IS NOT NULL"""
+         WHERE l.ts>=? AND l.ts<? AND l.unit IS NOT NULL AND l.state!='released'"""
     args = [start * 86400, (today + 1) * 86400]
     if not admin:
         query += " AND l.uid=?"

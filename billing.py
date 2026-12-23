@@ -106,7 +106,7 @@ def price(cost, factor):
     return (cost * factor + 10**9 - 1) // 10**9
 
 
-def settle(db, entry, cost, manual=False, rid="", counts=""):
+def settle(db, entry, cost, manual=False, rid="", counts="", released=False):
     state = "review" if manual else "open"
     row = db.execute(
         "SELECT * FROM ledger WHERE id=? AND state=?", (entry, state)
@@ -129,7 +129,11 @@ def settle(db, entry, cost, manual=False, rid="", counts=""):
         "UPDATE ledger SET charged=?,state=?,request_id=?,counts=? WHERE id=?",
         (
             cost,
-            "manual" if manual else ("review" if cost is None else "done"),
+            (
+                "released"
+                if released
+                else ("manual" if manual else ("review" if cost is None else "done"))
+            ),
             row["request_id"] if manual else rid,
             row["counts"] if manual else counts,
             entry,

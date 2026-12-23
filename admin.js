@@ -106,7 +106,16 @@ async function load() {
   document.querySelector("main").hidden = false;
   let w = s.wallet,
     p = Math.min(100, (100 * w.total) / w.pool);
-  set("status", s.demo ? "本地演示" : s.breaker ? "上游暂停" : "管理员");
+  set(
+    "status",
+    s.demo
+      ? "本地演示"
+      : s.breaker
+        ? "上游暂停"
+        : s.paused_models?.length
+          ? "部分模型暂停"
+          : "管理员",
+  );
   set(
     "stamp",
     s.model + "　·　更新于 " + new Date().toLocaleTimeString("zh-CN"),
@@ -376,4 +385,5 @@ load().catch((e) => {
     error(e);
   }
 });
-$("insights").onclick = () => window.showInsights(true, period => api("insights?period=" + period));
+$("insights").onclick = () =>
+  window.showInsights(true, (period) => api("insights?period=" + period));

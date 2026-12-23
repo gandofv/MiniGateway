@@ -23,7 +23,7 @@ def compare(db, day, source):
     issues = []
     count = 0
     for entry, key, cost in db.execute(
-        "SELECT id,request_id,charged FROM ledger WHERE ts>=? AND ts<? ORDER BY id",
+        "SELECT id,request_id,charged FROM ledger WHERE ts>=? AND ts<? AND state!='released' ORDER BY id",
         (start, start + 86400),
     ):
         count += 1

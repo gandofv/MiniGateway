@@ -2,6 +2,9 @@ from typing import Literal
 import insights
 import re
 import monitor
+import anyio
+import logging
+from starlette.concurrency import run_in_threadpool
 import fcntl
 import os, sqlite3, secrets, hashlib, time, asyncio, json
 from contextlib import asynccontextmanager, closing
@@ -48,6 +51,7 @@ sql(
 )
 sql("CREATE INDEX IF NOT EXISTS by_user ON logs(uid,ts)")
 busy = {}
+unsettled = set()
 
 
 @asynccontextmanager
@@ -157,6 +161,7 @@ def models(u=Depends(user)):
                 id=name,
                 type="model",
                 display_name=name,
+                paused=monitor.paused(name),
                 days=days,
                 prices={k: v * factor / 1e9 if url else 0 for k, v in prices.items()},
                 **sample,
@@ -169,7 +174,7 @@ def models(u=Depends(user)):
         has_more=False,
         first_id=model,
         last_id=data[-1]["id"],
-        paused=max(0, int(monitor.until - time.monotonic() + 0.99)),
+        paused=monitor.paused(),
         demo=not url,
     )
 
@@ -442,7 +447,8 @@ def summary():
         **wallet(0),
         series=series,
         accounting=billing.report(),
-        breaker=monitor.until > time.monotonic(),
+        breaker=bool(monitor.paused()),
+        paused_models=[name for name in options if monitor.paused(name)],
         day=day,
         model=model,
         demo=not url,
@@ -462,7 +468,7 @@ def price_limit(x):
 
 
 @app.patch("/admin/keys/{uid}", dependencies=[Depends(owner)])
-async def edit(uid: int, data: dict):
+def edit(uid: int, data: dict):
     change = {}
     if "active" in data:
         if type(data["active"]) != bool:
@@ -499,7 +505,7 @@ async def edit(uid: int, data: dict):
 
 
 @app.post("/admin/keys/{uid}/rotate", dependencies=[Depends(owner)])
-async def rotate(uid: int):
+def rotate(uid: int):
     key = "mg-" + secrets.token_urlsafe(32)
     if not sql(
         "UPDATE keys SET digest=? WHERE id=? AND active!=0 RETURNING id",
@@ -512,6 +518,8 @@ async def rotate(uid: int):
 @app.get("/health")
 def health():
     sql("SELECT 1 FROM keys LIMIT 1")
+    if unsettled:
+        raise HTTPException(503, "有请求无法写入结算记录")
     return {"ok": True}
 
 
@@ -536,7 +544,7 @@ def keys():
 
 
 @app.post("/admin/keys", dependencies=[Depends(owner)])
-async def create(data: dict):
+def create(data: dict):
     pw = newpassword()
     name, cap = data.get("name"), data.get("cap")
     if (
@@ -546,12 +554,12 @@ async def create(data: dict):
         or not 1 <= cap <= 10000
     ):
         raise HTTPException(400, "检查名称和每日次数")
-    if len(keys()) >= 5:
+    if sql("SELECT COUNT(*) n FROM keys WHERE active!=0")[0]["n"] >= 5:
         raise HTTPException(409, "最多启用五把成员密钥")
     key = "mg-" + secrets.token_urlsafe(32)
     try:
-        sql(
-            "INSERT INTO keys(name,digest,cap,daily,monthly,password) VALUES(?,?,?,?,?,?)",
+        created = sql(
+            "INSERT INTO keys(name,digest,cap,daily,monthly,password) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM keys WHERE active!=0)<5 RETURNING id",
             (
                 name.strip(),
                 digest(key),
@@ -563,6 +571,8 @@ async def create(data: dict):
         )
     except sqlite3.IntegrityError:
         raise HTTPException(409, "名称已使用")
+    if not created:
+        raise HTTPException(409, "最多启用五把成员密钥")
     return {"key": key, "password": pw}
 
 
@@ -717,29 +727,40 @@ async def messages(req: Request, u=Depends(user)):
     chosen = b["model"]
     prices = options[chosen]
     uid = u["id"]
+    if unsettled:
+        raise HTTPException(503, "账单服务暂不可用，未发起新请求")
     n = busy.get(uid, 0)
     if n >= 2 or sum(busy.values()) >= 10:
         raise HTTPException(429, "并发已达上限")
-    if url:
-        monitor.before()
     key = req.headers.get("idempotency-key")
     if not key and credential(req) and os.getenv("ALLOW_SDK_IDS") == "1":
         key = secrets.token_hex(16)
     nonce = billing.reference(key)
     cap_in = len(raw) + 64 * len(b["messages"]) + 256
     ts = int(time.time())
-    entry = reserve(
-        uid,
-        ts,
-        cap_in * max(v for k, v in prices.items() if k != "output_tokens")
-        + b["max_tokens"] * prices["output_tokens"],
-        digest(credential(req)) if credential(req) else None,
-        nonce,
-        digest(req.cookies.get("mg_u", "")),
-        chosen,
-    )
-    deadline = time.monotonic() + 300
+    # Claim a slot BEFORE yielding. Admission and release are event-loop only.
+    ticket = monitor.before(chosen) if url else None
     busy[uid] = n + 1
+    try:
+        entry = await run_in_threadpool(
+            reserve,
+            uid,
+            ts,
+            cap_in * max(v for k, v in prices.items() if k != "output_tokens")
+            + b["max_tokens"] * prices["output_tokens"],
+            digest(credential(req)) if credential(req) else None,
+            nonce,
+            digest(req.cookies.get("mg_u", "")),
+            chosen,
+        )
+    except BaseException as exc:
+        busy[uid] -= 1
+        if ticket is not None:
+            monitor.complete(chosen, ticket, None)
+        if isinstance(exc, sqlite3.OperationalError):
+            raise HTTPException(503, "账单服务繁忙，未调用模型，请稍后重试") from exc
+        raise
+    deadline = time.monotonic() + 300
     start = time.monotonic()
     first_ms = None
     ended = False
@@ -748,18 +769,12 @@ async def messages(req: Request, u=Depends(user)):
     counts = {}
     upstream = None
 
-    def finish():
-        busy[uid] -= 1
-        cost = None
-        if not url:
-            cost = 0
-        elif (
-            status == 200
-            and (not stream or (ended and output_final))
-            and "input_tokens" in counts
-            and "output_tokens" in counts
-        ):
-            cost = sum(v * prices[k] for k, v in counts.items())
+    released = False
+    retry_after = 0
+    handed_off = False
+
+    def persist(cost):
+        elapsed = int((time.monotonic() - start) * 1000)
         rid = (
             (
                 upstream.headers.get("request-id")
@@ -771,29 +786,55 @@ async def messages(req: Request, u=Depends(user)):
         with billing.tx() as db:
             db.execute(
                 "INSERT INTO performance VALUES(?,?,?,?,?,?)",
-                (
-                    entry,
-                    chosen,
-                    ts,
-                    status,
-                    first_ms,
-                    int((time.monotonic() - start) * 1000),
-                ),
+                (entry, chosen, ts, status, first_ms, elapsed),
             )
-            billing.settle(db, entry, cost, rid=rid, counts=json.dumps(counts))
+            billing.settle(
+                db, entry, cost, rid=rid, counts=json.dumps(counts), released=released
+            )
             db.execute(
                 "INSERT INTO logs VALUES(?,?,?,?,?)",
-                (
-                    uid,
-                    ts,
-                    status,
-                    int((time.monotonic() - start) * 1000),
-                    sum(counts.values()),
-                ),
+                (uid, ts, status, elapsed, sum(counts.values())),
             )
 
-        if url:
-            monitor.record(status if cost is not None or status != 200 else 502)
+    async def finish():
+        cost = None
+        if released or not url:
+            cost = 0
+        elif (
+            (status == 200 or (stream and status == 499 and ended))
+            and (not stream or (ended and output_final))
+            and "input_tokens" in counts
+            and "output_tokens" in counts
+        ):
+            cost = sum(v * prices[k] for k, v in counts.items())
+        try:
+            with anyio.CancelScope(shield=True):
+                if ticket is not None:
+                    monitor.complete(
+                        chosen,
+                        ticket,
+                        502 if cost is None and status == 200 else status,
+                        retry_after,
+                    )
+                try:
+                    if upstream is not None:
+                        with anyio.move_on_after(3):
+                            await upstream.aclose()
+                except Exception:
+                    logging.warning("Upstream close failed for entry %d", entry)
+                try:
+                    await run_in_threadpool(persist, cost)
+                except sqlite3.OperationalError:
+                    # A failed transaction rolls back. Retry the local transaction only.
+                    await anyio.sleep(0.12)
+                    await run_in_threadpool(persist, cost)
+        except sqlite3.Error:
+            # Stop admission until a restart moves the durable open row to review.
+            unsettled.add(entry)
+            logging.exception("Could not settle entry %d", entry)
+            raise
+        finally:
+            busy[uid] -= 1
 
     def meter(line):
         nonlocal status, ended, output_final, first_ms
@@ -861,8 +902,29 @@ async def messages(req: Request, u=Depends(user)):
                 stream
                 and "text/event-stream" not in upstream.headers.get("content-type", "")
             ):
-                status = 429 if upstream.status_code == 429 else 502
-                raise HTTPException(status, "上游拒绝请求或返回格式不匹配")
+                code = upstream.status_code
+                # Only explicit pre-generation refusals are safe to release.
+                released = code in (400, 401, 403, 404, 413, 422, 429)
+                status = code if released else 502
+                if code in (429, 503):
+                    retry_after = monitor.retry_seconds(
+                        upstream.headers.get("retry-after")
+                    )
+                if code == 429:
+                    raise HTTPException(
+                        429,
+                        (
+                            f"模型繁忙，约 {retry_after} 秒后可重试"
+                            if retry_after
+                            else "模型繁忙，请稍后重试"
+                        ),
+                        headers=(
+                            {"Retry-After": str(retry_after)} if retry_after else None
+                        ),
+                    )
+                if code in (400, 413, 422):
+                    raise HTTPException(400, "模型不接受本次输入，请缩短内容或检查参数")
+                raise HTTPException(502, "模型暂不可用，请切换模型或稍后再试")
 
             async def limited():
                 total = 0
@@ -889,14 +951,17 @@ async def messages(req: Request, u=Depends(user)):
             return Response(
                 data, media_type="application/json", headers={"Idempotency-Key": nonce}
             )
+        handed_off = True
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        released = upstream is None
+        status = 502
+        raise HTTPException(502, "暂时无法连接模型，请稍后再试")
     except (httpx.HTTPError, TimeoutError):
         status = 502
         raise HTTPException(502, "模型服务暂时不可用")
     finally:
-        if not stream or status != 499 or "source" not in locals():
-            finish()
-            if upstream:
-                await upstream.aclose()
+        if not handed_off:
+            await finish()
 
     async def chunks():
         nonlocal status
@@ -922,9 +987,7 @@ async def messages(req: Request, u=Depends(user)):
             try:
                 await super().__call__(*args, **kwargs)
             finally:
-                finish()
-                if upstream:
-                    await upstream.aclose()
+                await finish()
 
     return Stream(
         chunks(),

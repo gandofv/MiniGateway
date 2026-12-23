@@ -80,7 +80,8 @@ function warn(e) {
 async function call(path, method = "GET", body, signal, nonce) {
   let r = await fetch(path, {
     method,
-    signal: signal ?? (method === "GET" ? AbortSignal.timeout?.(15000) : undefined),
+    signal:
+      signal ?? (method === "GET" ? AbortSignal.timeout?.(15000) : undefined),
     headers: {
       "X-MG": "1",
       ...(me?.id && path.startsWith("/v1/")
@@ -101,8 +102,12 @@ async function call(path, method = "GET", body, signal, nonce) {
   }
   return signal ? r : r.json();
 }
+let usageRevision = 0;
 async function refresh() {
-  me = await call("/v1/usage");
+  const revision = ++usageRevision;
+  const updated = await call("/v1/usage");
+  if (revision !== usageRevision) return;
+  me = updated;
   restore();
   updateTitle();
   by("remaining").textContent = "余额 ¥" + me.cash.spendable;
@@ -328,6 +333,7 @@ const delay = (n) =>
 const stateText = {
   done: "已结算",
   manual: "已核算",
+  released: "已解冻 · 未扣费",
   review: "待核算",
   open: "处理中",
 };
@@ -339,7 +345,11 @@ function receiptText(r) {
     c.input_tokens != null ? "输入 " + c.input_tokens : null,
     c.output_tokens != null ? "输出 " + c.output_tokens : null,
     r.first_ms != null ? "首字 " + delay(r.first_ms) : null,
-    waiting ? stateText[r.state] + " · 冻结 " + yuan(r.held) : yuan(r.amount),
+    r.state === "released"
+      ? stateText.released
+      : waiting
+        ? stateText[r.state] + " · 冻结 " + yuan(r.held)
+        : yuan(r.amount),
   ]
     .filter(Boolean)
     .join("  ·  ");
@@ -476,6 +486,12 @@ async function choose() {
             : "近 24 小时 · 暂无样本",
         ),
       );
+      if (m.paused) {
+        b.append(
+          element("small", "bad", "暂时不可用 · 约 " + m.paused + " 秒后再试"),
+        );
+        b.disabled = true;
+      }
       box.append(b);
     }
   } catch (e) {
@@ -507,6 +523,10 @@ by("state").onclick = async () => {
         element("strong", "", m.id),
         element("p", "muted", "近 24 小时平均首字 " + delay(m.first_ms)),
       );
+      if (m.paused)
+        card.append(
+          element("small", "bad", "暂停中 · 约 " + m.paused + " 秒后再试"),
+        );
       let week = element("div", "week");
       for (let d = list.day - 6; d <= list.day; d++) {
         let day = m.days.find((x) => x.day === d),
@@ -551,10 +571,7 @@ try {
 theme.onclick = () => {
   dark(document.body.dataset.mgTheme !== "dark");
   try {
-    localStorage.setItem(
-      "mg:theme",
-      document.body.dataset.mgTheme,
-    );
+    localStorage.setItem("mg:theme", document.body.dataset.mgTheme);
   } catch {}
 };
 
@@ -682,43 +699,49 @@ function render() {
   by("title").textContent = chat[0]?.content.slice(0, 42) || "对话";
   by("more").hidden = !chat.length;
   by("notice").hidden = true;
-  for (let [idx, m] of chat.entries()) {
-    let a = element("article", m.role);
-    if (m.role === "user") {
-      a.textContent = m.content;
-    } else {
-      let answer = element("div", "answer");
-      window.renderAnswer(answer, m.content, copy);
-      a.append(answer);
-      let tools = element("div", "actions row");
-      if (m.receipt)
-        tools.append(
-          action(receiptText(m.receipt), () => detail(m.receipt), "receipt"),
-        );
-      else if (m.nonce)
-        tools.append(action("查看扣费状态", () => lookup(m, true), "receipt"));
-      if (m.content)
-        tools.append(action("复制", (e) => copy(m.content, e.currentTarget)));
-      if (m.issue) a.append(element("div", "bad", m.issue));
-      if (
-        m.nonce &&
-        (!m.receipt || ["open", "review"].includes(m.receipt.state))
-      )
-        tools.append(action("刷新状态", () => lookup(m, true)));
-      if (idx === chat.length - 1) {
-        if (!m.receipt && m.issue)
-          tools.append(action("原编号重试", () => retry(m)));
-        tools.append(
-          action("编辑提问", () => branch(false)),
-          action("重新生成", () => branch(true)),
-        );
-      }
-      a.append(tools);
-    }
-    thread.append(a);
-  }
+  for (const [idx, m] of chat.entries()) thread.append(article(m, idx));
   thread.scrollTop = thread.scrollHeight;
   sidebar();
+}
+function article(m, idx) {
+  let a = element("article", m.role);
+  if (m.role === "user") {
+    a.textContent = m.content;
+  } else {
+    let answer = element("div", "answer");
+    window.renderAnswer(answer, m.content, copy);
+    a.append(answer);
+    let tools = element("div", "actions row");
+    if (m.receipt)
+      tools.append(
+        action(receiptText(m.receipt), () => detail(m.receipt), "receipt"),
+      );
+    else if (m.nonce)
+      tools.append(action("查看扣费状态", () => lookup(m, true), "receipt"));
+    if (m.content)
+      tools.append(action("复制", (e) => copy(m.content, e.currentTarget)));
+    if (m.issue) a.append(element("div", "bad", m.issue));
+    if (m.nonce && (!m.receipt || ["open", "review"].includes(m.receipt.state)))
+      tools.append(action("刷新状态", () => lookup(m, true)));
+    if (idx === chat.length - 1) {
+      if (!m.receipt && m.issue)
+        tools.append(action("原编号重试", () => retry(m)));
+      tools.append(
+        action("编辑提问", () => branch(false)),
+        action("重新生成", () => branch(true)),
+      );
+    }
+    a.append(tools);
+  }
+  return a;
+}
+function updateMessage(m) {
+  const idx = chat.indexOf(m);
+  if (idx < 0 || !thread.children[idx]) return;
+  const follow =
+    thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90;
+  thread.children[idx].replaceWith(article(m, idx));
+  if (follow) thread.scrollTop = thread.scrollHeight;
 }
 function openChat(c) {
   if (controller) return warn(Error("请先停止生成"));
@@ -748,8 +771,12 @@ function branch(run) {
   input.focus();
   if (run) send();
 }
+const receiptVersions = new WeakMap();
 async function query(m) {
+  const version = (receiptVersions.get(m) || 0) + 1;
+  receiptVersions.set(m, version);
   const [r] = await call("/v1/receipts?nonce=" + encodeURIComponent(m.nonce));
+  if (receiptVersions.get(m) !== version) return m.receipt || r;
   if (r) m.receipt = r;
   return r;
 }
@@ -761,7 +788,7 @@ async function lookup(m, show = false) {
       return;
     }
     save();
-    if (!controller && chat.includes(m)) render();
+    if (!controller) updateMessage(m);
     if (show) detail(r);
   } catch (e) {
     if (show) warn(e);
@@ -821,6 +848,27 @@ function send() {
   resize();
   request(m);
 }
+// Never replay a generation here. Only poll the original receipt, briefly.
+async function syncBill(m, account) {
+  const firstBalance = refresh().catch(() => {});
+  try {
+    let r = await query(m);
+    for (const ms of [350, 1200]) {
+      if (r && r.state !== "open") break;
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      if (profile !== account) return;
+      r = await query(m);
+      if (r && r.state !== "open") void refresh().catch(() => {});
+    }
+    if (profile === account && r) {
+      save();
+      if (!controller || chat.at(-1) !== m) updateMessage(m);
+    }
+  } catch {
+    /* Receipt remains accessible via the manual lookup button. */
+  }
+  await firstBalance;
+}
 async function request(m) {
   controller = new AbortController();
   save();
@@ -830,7 +878,15 @@ async function request(m) {
   by("model").disabled = true;
   let a = thread.lastElementChild;
   a.textContent = "正在生成…";
-  let result = "";
+  let result = "",
+    frame;
+  const paint = () => {
+    frame = null;
+    const follow =
+      thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90;
+    a.textContent = result;
+    if (follow) thread.scrollTop = thread.scrollHeight;
+  };
   try {
     const messages = chat
       .slice(0, -1)
@@ -852,8 +908,6 @@ async function request(m) {
     for await (const chunk of r.body.pipeThrough(new TextDecoderStream())) {
       let lines = (buf + chunk).split("\n");
       buf = lines.pop();
-      let follow =
-        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 90;
       for (const line of lines)
         if (line.startsWith("data:")) {
           let event = JSON.parse(line.slice(5));
@@ -861,27 +915,30 @@ async function request(m) {
           if (event.type === "message_stop") done = true;
           if (event.delta?.text) result += event.delta.text;
         }
-      if (result) a.textContent = result;
-      if (follow) thread.scrollTop = thread.scrollHeight;
+      if (result && !frame) frame = requestAnimationFrame(paint);
     }
     if (!done || !result) throw Error("未收到完整回复");
     m.issue = "";
   } catch (e) {
-    m.issue = e.name === "AbortError" ? "已停止生成" : e.message;
+    m.issue =
+      e.name === "AbortError"
+        ? "已停止生成"
+        : e instanceof TypeError
+          ? "连接中断，已保留收到的内容，请先查看扣费状态。"
+          : e.message;
   } finally {
+    cancelAnimationFrame(frame);
     m.content = result;
-    try {
-      await query(m);
-      await refresh();
-    } catch {}
     controller = null;
     by("model").disabled = false;
     by("send").innerHTML = icon("up");
     by("send").title = "发送";
+    updateMessage(m);
     save();
-    render();
+    void syncBill(m, profile);
   }
 }
 
 refresh().catch(login);
-by("insights").onclick = () => window.showInsights(false, period => call("/v1/insights?period=" + period));
+by("insights").onclick = () =>
+  window.showInsights(false, (period) => call("/v1/insights?period=" + period));
