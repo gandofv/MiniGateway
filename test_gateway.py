@@ -4,7 +4,10 @@ import httpx
 from fastapi.testclient import TestClient
 
 tmp = tempfile.TemporaryDirectory()
-os.environ.update(DATA_DIR=tmp.name, ADMIN_KEY="test" * 8, MESSAGES_URL="")
+os.environ.update(
+    DATA_DIR=tmp.name, ADMIN_KEY="test" * 8, MESSAGES_URL="",
+    ALERT_URL="", ALLOW_SDK_IDS="0",
+)
 import pyotp, json, secrets, time
 from pathlib import Path
 from argon2 import PasswordHasher
@@ -30,6 +33,17 @@ class Tests(unittest.TestCase):
         app.sql("DELETE FROM otp")
         app.sql("DELETE FROM sessions")
         app.security.attempts.clear()
+        app.monitor.circuits.clear()
+        app.monitor.until = 0
+        app.monitor.failures = 0
+        app.unsettled.clear()
+        # Pin the server's TOTP step and generate the corresponding exact code.
+        # No wall-clock sleeps or bypassing the real password/OTP replay checks.
+        self.step = app.security.otp_step()
+        self.step_clock = patch.object(app.security, "otp_step", return_value=self.step)
+        self.clock = self.step_clock.start()
+        self.addCleanup(self.step_clock.stop)
+        self.code = pyotp.TOTP(seed).generate_otp(self.step)
         self.c = TestClient(app.app)
         self.c.__enter__()
         self.addCleanup(self.c.__exit__, None, None, None)
@@ -37,7 +51,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(
             self.c.post(
                 "/admin/login",
-                json=dict(password="admin-pass-test", code=pyotp.TOTP(seed).now()),
+                json=dict(password="admin-pass-test", code=self.code),
             ).status_code,
             200,
         )
@@ -122,7 +136,7 @@ class Tests(unittest.TestCase):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
-                content=b'data: {"message":{"usage":{"input_tokens":10}}}\n\ndata: {"usage":{"output_tokens":4}}\n\ndata: {"type":"message_stop"}\n\n',
+                content=b'data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":4}}\n\ndata: {"type":"message_stop"}\n\n',
             )
 
         with patch.multiple(
@@ -148,6 +162,63 @@ class Tests(unittest.TestCase):
                 502,
             )
             self.assertEqual(app.busy[self.uid], 0)
+
+    def test_invalid_success_response_is_not_success(self):
+        k = self.funded()
+        for malformed in (
+            httpx.Response(200, content=b"<html>maintenance</html>"),
+            httpx.Response(200, json={"type": "error", "usage": {"input_tokens": 10, "output_tokens": 1}}),
+            httpx.Response(200, json={"usage": {"input_tokens": 10}}),
+            httpx.Response(200, json={"usage": {"input_tokens": -1, "output_tokens": 2}}),
+        ):
+            async def send(req, stream):
+                return malformed
+            nonce = secrets.token_hex(12)
+            with patch.object(app, "url", "https://example.org"), patch.object(
+                app.app.state.client, "send", send
+            ):
+                r = self.c.post("/v1/messages", headers={**k, "Idempotency-Key": nonce}, json=body)
+            self.assertEqual(r.status_code, 502)
+            row = app.sql("SELECT state,charged FROM ledger WHERE uid=? AND nonce=?", (self.uid,nonce))[0]
+            self.assertEqual(row, {"state": "review", "charged": None})
+            self.assertEqual(app.busy[self.uid], 0)
+
+    def test_stream_early_eof_explicit_error(self):
+        async def send(req, stream):
+            return httpx.Response(200, headers={"Content-Type":"text/event-stream"}, content=
+                b'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\n'
+                b'data: {"type":"content_block_delta","delta":{"text":"partial"}}\n\n')
+        k = self.funded()
+        with patch.object(app, "url", "https://example.org"), patch.object(app.app.state.client, "send", send):
+            r = self.c.post("/v1/messages", headers=k, json=dict(body, stream=True))
+        self.assertEqual(r.status_code, 200)  # headers were already sent
+        self.assertIn("partial",r.text)
+        self.assertIn('event: error', r.text)
+        self.assertNotIn('"type":"message_stop"', r.text)
+        row=app.sql("SELECT state,charged FROM ledger WHERE uid=?", (self.uid,))[0]
+        self.assertEqual(row, {"state":"review","charged":None})
+        self.assertEqual(app.busy[self.uid],0)
+
+    def test_concurrent_duplicate_only_one_upstream(self):
+        k = self.funded()
+        calls = 0
+        async def send(req, stream):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.1)
+            return httpx.Response(200,json={"usage":{"input_tokens":100,"output_tokens":10}})
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),base_url="http://test") as c:
+                headers={**k,"Idempotency-Key":"duplicate-concurrent-001"}
+                replies=await asyncio.gather(*(c.post("/v1/messages",headers=headers,json=body) for _ in range(2)))
+                self.assertEqual(sorted(r.status_code for r in replies),[200,409])
+        with patch.object(app,"url","https://example.org"),patch.object(app.app.state.client,"send",send):
+            asyncio.run(run())
+        self.assertEqual(calls,1)
+        rows=app.sql("SELECT state,charged FROM ledger WHERE uid=?",(self.uid,))
+        self.assertEqual(rows,[{"state":"done","charged":100*app.inrate+10*app.outrate}])
+        self.assertEqual(len(self.c.get("/v1/funds",headers=k).json()),2)
+        self.assertEqual(app.busy[self.uid],0)
 
     def test_invalid(self):
         self.assertEqual(
@@ -295,7 +366,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(
             self.c.post(
                 "/admin/login",
-                json=dict(password="admin-pass-test", code=pyotp.TOTP(seed).now()),
+                json=dict(password="admin-pass-test", code=self.code),
             ).status_code,
             401,
         )
@@ -304,6 +375,25 @@ class Tests(unittest.TestCase):
         )
         self.assertEqual(self.c.post("/admin/logout").status_code, 200)
         self.assertEqual(self.c.get("/admin/summary").status_code, 401)
+
+    def test_otp_boundary_during_password_hash(self):
+        # Simulate exactly one boundary crossing while Argon2 checks password.
+        # The request-arrival step is still accepted and recorded only once.
+        self.clock.return_value = self.step + 1
+        code = pyotp.TOTP(seed).generate_otp(self.step + 1)
+        verify = app.security.ph.verify
+        def cross(*args, **kwargs):
+            result = verify(*args, **kwargs)
+            self.clock.return_value = self.step + 2
+            return result
+        with patch.object(type(app.security.ph), "verify", side_effect=cross):
+            self.assertEqual(self.c.post("/admin/login", json={"password":"admin-pass-test","code":code}).status_code,200)
+        self.assertEqual(app.sql("SELECT step FROM otp ORDER BY step"), [{"step":self.step},{"step":self.step+1}])
+        # Now the prior code is expired, and a request with the next code works.
+        self.assertEqual(self.c.post("/admin/login", json={"password":"admin-pass-test","code":code}).status_code,401)
+        next_code=pyotp.TOTP(seed).generate_otp(self.step+2)
+        self.assertEqual(self.c.post("/admin/login", json={"password":"admin-pass-test","code":next_code}).status_code,200)
+        self.assertEqual(self.c.post("/admin/login", json={"password":"admin-pass-test","code":next_code}).status_code,401)
 
     def test_web_and_api(self):
         info = self.c.post("/admin/keys", json=dict(name="Jay", cap=2)).json()

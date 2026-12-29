@@ -42,6 +42,10 @@ def throttle(key, limit, seconds):
         q.append(now)
 
 
+def otp_step():
+    return int(time.time() // 30)
+
+
 def client(req):
     return req.client.host if req.client else "local"
 
@@ -110,6 +114,9 @@ def install(app, sql):
     def login(req: Request, res: Response, data: dict):
         browser(req)
         admin = req.url.path.startswith("/admin/")
+        # Capture the accepted time window once, at entry. Password hashing may
+        # cross a 30-second boundary; verify and consume the very same step.
+        step = otp_step() if admin else None
         ip = client(req)
         throttle(("login", ip, admin), 12, 300)
         name = data.get("name", "")
@@ -143,12 +150,13 @@ def install(app, sql):
             workers.release()
         if admin and valid:
             code = str(data.get("code", ""))
-            step = int(time.time() // 30)
             valid = (
                 code.isascii()
                 and code.isdigit()
                 and len(code) == 6
-                and pyotp.TOTP(auth["seed"]).verify(code)
+                and secrets.compare_digest(
+                    code, pyotp.TOTP(auth["seed"]).generate_otp(step)
+                )
                 and sql("INSERT OR IGNORE INTO otp VALUES(?) RETURNING step", (step,))
             )
         if not valid or not rows:

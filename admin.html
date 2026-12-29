@@ -107,6 +107,38 @@
       display: block;
       margin-top: 9px;
     }
+    .actions-menu {
+      position: relative;
+    }
+    .actions-menu summary {
+      cursor: pointer;
+      border: 1px solid var(--edge);
+      border-radius: 10px;
+      background: #fffefa;
+      padding: 9px 14px;
+      white-space: nowrap;
+    }
+    .actions-menu[open] .menu-panel {
+      position: absolute;
+      right: 0;
+      z-index: 4;
+      min-width: 150px;
+      padding: 6px;
+      border-radius: 12px;
+      display: grid;
+      background: #fffefa;
+      border: 1px solid var(--edge);
+      box-shadow: 0 6px 22px #3f37171c;
+      gap: 4px;
+    }
+    .actions-menu button {
+      text-align: left;
+    }
+    #review.urgent {
+      color: #934327;
+      border-color: #c26947;
+      background: #fff1ea;
+    }
     .cards {
       display: grid;
       grid-template-columns: 1.3fr 1fr 1.15fr;
@@ -440,8 +472,15 @@
         <h1>工作区概览</h1>
         <small id="stamp"></small>
       </div>
-      <button class="push" id="insights">利润分析</button><button id="refresh">↻　刷新</button
-      ><button id="audit">操作记录</button><button id="review">待核算</button>
+      <button class="push" id="review">待核算</button>
+      <button id="refresh">↻　刷新</button>
+      <details class="actions-menu" id="more-actions">
+        <summary>更多</summary>
+        <div class="menu-panel">
+          <button id="insights">利润分析</button>
+          <button id="audit">操作记录</button>
+        </div>
+      </details>
     </div>
     <div
       class="row"

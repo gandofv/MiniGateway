@@ -9,7 +9,7 @@ const $ = (id) => document.getElementById(id),
       maximumFractionDigits: 6,
     }),
   num = (v) => v.toLocaleString("en-US");
-let stats, users;
+let stats, users, mutationPending = false;
 function pop(title, html, lock = false) {
   modal.querySelector("h2").textContent = title;
   body.innerHTML = html;
@@ -155,6 +155,7 @@ async function load() {
     )
     .join("");
   set("review", "待核算 · " + s.pending);
+  $("review").classList.toggle("urgent", s.pending > 0);
   set("count", list.length + " / 5");
   $("add").disabled = list.length >= 5;
   $("empty").hidden = !!list.length;
@@ -245,6 +246,7 @@ async function finance(u) {
   }
 }
 $("audit").onclick = async () => {
+  $("more-actions").open = false;
   try {
     let rows = await api("events");
     pop("最近操作", "");
@@ -263,6 +265,8 @@ $("audit").onclick = async () => {
   }
 };
 async function mutate(path, method, data) {
+  if (mutationPending) return;
+  mutationPending = true;
   try {
     let result = await api(path, method, data);
     if (result.key || result.password) reveal(result);
@@ -270,6 +274,8 @@ async function mutate(path, method, data) {
     await load();
   } catch (e) {
     error(e);
+  } finally {
+    mutationPending = false;
   }
 }
 function edit(u) {
@@ -385,5 +391,7 @@ load().catch((e) => {
     error(e);
   }
 });
-$("insights").onclick = () =>
+$("insights").onclick = () => {
+  $("more-actions").open = false;
   window.showInsights(true, (period) => api("insights?period=" + period));
+};

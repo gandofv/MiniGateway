@@ -948,6 +948,14 @@ async def messages(req: Request, u=Depends(user)):
             data = b"".join([c async for c in source])
             status = 200
             meter(data)
+            # HTTP success alone does not prove a usable model response.
+            # Unknown usage must stay reserved for reconciliation, not be
+            # reported as a successful completion or charged speculatively.
+            if url and (
+                status != 200 or not {"input_tokens", "output_tokens"} <= counts.keys()
+            ):
+                status = 502
+                raise HTTPException(502, "模型返回异常，费用待核算")
             return Response(
                 data, media_type="application/json", headers={"Idempotency-Key": nonce}
             )
@@ -977,10 +985,19 @@ async def messages(req: Request, u=Depends(user)):
             if buf.startswith(b"data:"):
                 meter(buf[5:])
             if status == 499:
-                status = 200 if ended else 502
+                complete = ended and (
+                    not url or (
+                        output_final and {"input_tokens", "output_tokens"} <= counts.keys()
+                    )
+                )
+                status = 200 if complete else 502
+                if status == 502:
+                    # Headers are already committed. Emit an SSE error instead
+                    # of silently closing a truncated or unmeterable stream.
+                    yield b'\n\nevent: error\ndata: {"type":"error"}\n\n'
         except (httpx.HTTPError, TimeoutError):
             status = 502
-            yield b'event: error\ndata: {"type":"error"}\n\n'
+            yield b'\n\nevent: error\ndata: {"type":"error"}\n\n'
 
     class Stream(StreamingResponse):
         async def __call__(self, *args, **kwargs):
